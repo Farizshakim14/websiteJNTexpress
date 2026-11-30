@@ -1021,37 +1021,150 @@ const JNTFirebaseService = {
     },
 
     /**
-     * Parser tanggal operasional standar yang mendukung:
-     *  - "MM-DD-YYYY HH:mm" (format standar utama, misal: "10-29-2026 17:20")
-     *  - "MM/DD/YYYY HH:mm" (misal: "10/29/2026 17:20")
-     *  - "DD/MM/YYYY HH:mm" / "DD-MM-YYYY HH:mm" (format legacy, misal: "29/10/2026 17:20 WIB")
-     *  - "DD/MM/YY, HH.mm"  (format toLocaleString id-ID)
-     *  - ISO "YYYY-MM-DDTHH:mm" / "YYYY-MM-DD HH:mm"
+     * Parser tanggal & jam universal J&T TMS yang mendukung copy-paste dari sumber/file manapun:
+     *  - "MM-DD-YYYY HH:mm" (format standar sistem, misal: "10-29-2026 17:20")
+     *  - "MM/DD/YYYY HH:mm" / "MM/DD/YYYY hh:mm:ss AM/PM" (format Excel US / Google Sheets)
+     *  - "DD/MM/YYYY HH:mm" / "DD-MM-YYYY HH.mm" / "DD.MM.YYYY HH:mm WIB" (format Indonesia / Eropa)
+     *  - "YYYY-MM-DD HH:mm:ss" / "YYYY/MM/DD HH:mm" / ISO "YYYY-MM-DDTHH:mm" (format database / sistem)
+     *  - Nama bulan Indonesia & Inggris ("29 Okt 2026 17:20", "Sabtu, 28 November 2026 15:48:07 WIB", "Oct 29, 2026 5:20 PM")
+     *  - Hanya jam ("17:20", "17.20", "17:20 WIB", "5:20 PM") -> otomatis digabung dengan tanggal hari ini / referensi
+     *  - Excel serial date number (misal: 46324.72222)
      */
-    parseStandardDate(value) {
-        if (!value) return null;
+    parseStandardDate(value, referenceDate = null) {
+        if (value === null || value === undefined || value === '') return null;
         if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
         if (typeof value === 'number') {
+            // Deteksi Excel serial number (antara tahun 2000 s/d 2100: ~36526 s/d ~73050)
+            if (value > 30000 && value < 80000) {
+                const utcDays = Math.floor(value - 25569);
+                const utcValue = utcDays * 86400;
+                const fractionalDay = value - Math.floor(value) + 0.0000001;
+                let totalSeconds = Math.floor(86400 * fractionalDay);
+                const seconds = totalSeconds % 60;
+                totalSeconds -= seconds;
+                const hours = Math.floor(totalSeconds / (60 * 60));
+                const minutes = Math.floor(totalSeconds / 60) % 60;
+                const d = new Date(utcValue * 1000);
+                return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hours, minutes, seconds);
+            }
             const d = new Date(value);
             return isNaN(d.getTime()) ? null : d;
         }
-        const s = String(value).trim();
+
+        let s = String(value).trim();
         if (!s || /^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(s)) return null;
 
-        if (/^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/.test(s)) {
-            const d = new Date(s);
+        // Bersihkan karakter kutip, tab, kurung, nama hari, dan label zona waktu (WIB/WITA/WIT) dari hasil copy-paste
+        s = s.replace(/^["'\[\(\s]+|["'\]\)\s]+$/g, '')
+             .replace(/[\t\r\n]+/g, ' ')
+             .replace(/^(?:senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|ahad|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*,\s*/i, '')
+             .replace(/\b(?:pukul|pkl\.?|jam)\s+/gi, '')
+             .replace(/\s*\(?\b(?:WIB|WITA|WIT|UTC\+7|GMT\+7)\b\)?/gi, '')
+             .replace(/\s+/g, ' ')
+             .trim();
+
+        // Cek jika string adalah angka serial Excel murni (misal "46324.72222")
+        if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+            const numVal = parseFloat(s);
+            if (!isNaN(numVal) && numVal > 30000 && numVal < 80000) {
+                return this.parseStandardDate(numVal);
+            }
+        }
+
+        // Helper konversi jam 12-hour (AM/PM atau Pagi/Siang/Sore/Malam) ke 24-hour
+        const applyMeridiem = (hh, ampmRaw) => {
+            if (!ampmRaw) return hh;
+            const ap = String(ampmRaw).toUpperCase().replace(/\./g, '').trim();
+            if ((ap === 'PM' || ap === 'SORE' || ap === 'MALAM') && hh < 12) return hh + 12;
+            if ((ap === 'AM' || ap === 'PAGI') && hh === 12) return 0;
+            if (ap === 'SIANG' && hh >= 1 && hh <= 5) return hh + 12;
+            return hh;
+        };
+
+        // 1. Format ISO / YYYY-MM-DD atau YYYY/MM/DD (dengan atau tanpa jam & AM/PM)
+        const isoMatch = s.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})(?:[T,\s]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2})(?:\.\d+)?)?\s*(AM|PM|A\.M\.|P\.M\.|PAGI|SIANG|SORE|MALAM)?)?/i);
+        if (isoMatch) {
+            const y = parseInt(isoMatch[1], 10);
+            const m = parseInt(isoMatch[2], 10);
+            const day = parseInt(isoMatch[3], 10);
+            let hh = isoMatch[4] !== undefined ? parseInt(isoMatch[4], 10) : 0;
+            const mm = isoMatch[5] !== undefined ? parseInt(isoMatch[5], 10) : 0;
+            const ss = isoMatch[6] !== undefined ? parseInt(isoMatch[6], 10) : 0;
+            hh = applyMeridiem(hh, isoMatch[7]);
+            const d = new Date(y, m - 1, day, hh, mm, ss);
             return isNaN(d.getTime()) ? null : d;
         }
 
-        const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?(?:[,\s]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?/);
+        // 2. Format dengan Nama Bulan Indonesia / Inggris (misal: "29 Okt 2026 17:20", "28 November 2026 15.48", "Oct 29, 2026 5:20 PM", "29-Oct-2026 17:20")
+        const MONTH_MAP = {
+            jan: 0, januari: 0, january: 0,
+            feb: 1, peb: 1, februari: 1, pebruari: 1, february: 1,
+            mar: 2, maret: 2, march: 2,
+            apr: 3, april: 3,
+            mei: 4, may: 4,
+            jun: 5, juni: 5, june: 5,
+            jul: 6, juli: 6, july: 6,
+            agu: 7, agt: 7, agustus: 7, aug: 7, august: 7,
+            sep: 8, sept: 8, september: 8,
+            okt: 9, oktober: 9, oct: 9, october: 9,
+            nov: 10, nop: 10, november: 10, nopember: 10,
+            des: 11, desember: 11, dec: 11, december: 11
+        };
+        const dmYText = s.match(/^(\d{1,2})[\s\-\/.,]+([a-zA-Z]{3,10})[\s\-\/.,]+(\d{2,4})(?:[,\s]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?\s*(AM|PM|A\.M\.|P\.M\.|PAGI|SIANG|SORE|MALAM)?)?/i);
+        if (dmYText) {
+            const mKey = dmYText[2].toLowerCase();
+            if (MONTH_MAP[mKey] !== undefined) {
+                const day = parseInt(dmYText[1], 10);
+                let y = parseInt(dmYText[3], 10);
+                if (y < 100) y += 2000;
+                let hh = dmYText[4] !== undefined ? parseInt(dmYText[4], 10) : 0;
+                const mm = dmYText[5] !== undefined ? parseInt(dmYText[5], 10) : 0;
+                const ss = dmYText[6] !== undefined ? parseInt(dmYText[6], 10) : 0;
+                hh = applyMeridiem(hh, dmYText[7]);
+                const d = new Date(y, MONTH_MAP[mKey], day, hh, mm, ss);
+                if (!isNaN(d.getTime())) return d;
+            }
+        }
+        const mdYText = s.match(/^([a-zA-Z]{3,10})[\s\-\/.,]+(\d{1,2})(?:[\s\-\/.,]+(\d{2,4}))?(?:[,\s]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?\s*(AM|PM|A\.M\.|P\.M\.|PAGI|SIANG|SORE|MALAM)?)?/i);
+        if (mdYText) {
+            const mKey = mdYText[1].toLowerCase();
+            if (MONTH_MAP[mKey] !== undefined) {
+                const day = parseInt(mdYText[2], 10);
+                let y = mdYText[3] ? parseInt(mdYText[3], 10) : new Date().getFullYear();
+                if (y < 100) y += 2000;
+                let hh = mdYText[4] !== undefined ? parseInt(mdYText[4], 10) : 0;
+                const mm = mdYText[5] !== undefined ? parseInt(mdYText[5], 10) : 0;
+                const ss = mdYText[6] !== undefined ? parseInt(mdYText[6], 10) : 0;
+                hh = applyMeridiem(hh, mdYText[7]);
+                const d = new Date(y, MONTH_MAP[mKey], day, hh, mm, ss);
+                if (!isNaN(d.getTime())) return d;
+            }
+        }
+
+        // 3. Format HANYA JAM (misal user copas "17:20", "17.20", "17:20:00", "5:20 PM") -> gabungkan dengan tanggal hari ini / referenceDate
+        const timeOnlyMatch = s.match(/^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?\s*(AM|PM|A\.M\.|P\.M\.|PAGI|SIANG|SORE|MALAM)?$/i);
+        if (timeOnlyMatch) {
+            const base = (referenceDate instanceof Date && !isNaN(referenceDate.getTime())) ? referenceDate : new Date();
+            let hh = parseInt(timeOnlyMatch[1], 10);
+            const mm = parseInt(timeOnlyMatch[2], 10);
+            const ss = timeOnlyMatch[3] !== undefined ? parseInt(timeOnlyMatch[3], 10) : 0;
+            hh = applyMeridiem(hh, timeOnlyMatch[4]);
+            if (hh >= 0 && hh < 24 && mm >= 0 && mm < 60) {
+                return new Date(base.getFullYear(), base.getMonth(), base.getDate(), hh, mm, ss);
+            }
+        }
+
+        // 4. Format numerik MM-DD-YYYY / MM/DD/YYYY / DD/MM/YYYY / DD-MM-YYYY / DD.MM.YYYY
+        const m = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})(?:[\/\-\.](\d{2,4}))?(?:[,\sT]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?\s*(AM|PM|A\.M\.|P\.M\.|PAGI|SIANG|SORE|MALAM)?)?$/i);
         if (m) {
             const p1 = parseInt(m[1], 10);
             const p2 = parseInt(m[2], 10);
             let y = m[3] ? parseInt(m[3], 10) : new Date().getFullYear();
             if (y < 100) y += 2000;
-            const hh = m[4] !== undefined ? parseInt(m[4], 10) : 0;
+            let hh = m[4] !== undefined ? parseInt(m[4], 10) : 0;
             const mm = m[5] !== undefined ? parseInt(m[5], 10) : 0;
             const ss = m[6] !== undefined ? parseInt(m[6], 10) : 0;
+            hh = applyMeridiem(hh, m[7]);
 
             let monthIdx, day;
             if (p1 > 12) {
@@ -1076,13 +1189,13 @@ const JNTFirebaseService = {
     /**
      * Format waktu standar operasional J&T TMS: "MM-DD-YYYY HH:mm" (contoh: "10-29-2026 17:20")
      */
-    formatStandardDateTime(input = new Date()) {
+    formatStandardDateTime(input = new Date(), referenceDate = null) {
         if (input === null || input === undefined || input === '') return '';
         if (typeof input === 'string') {
             const trimmed = input.trim();
             if (!trimmed || /^(-|—|kosong|belum|nihil|null|undefined|n\/a)$/i.test(trimmed)) return trimmed === '-' ? '-' : '';
         }
-        const d = this.parseStandardDate(input);
+        const d = this.parseStandardDate(input, referenceDate);
         if (!d) return typeof input === 'string' ? input.replace(/\s*WIB$/i, '').trim() : '';
         const pad = (n) => String(n).padStart(2, '0');
         return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;

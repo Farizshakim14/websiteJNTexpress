@@ -26,6 +26,12 @@ const SLACountdownEngine = {
     parseTimestamp(str) {
         if (!str) return null;
         if (str instanceof Date) return isNaN(str.getTime()) ? null : str;
+        if (typeof window !== 'undefined' && typeof window.jntParseDate === 'function') {
+            return window.jntParseDate(str);
+        }
+        if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.parseStandardDate === 'function') {
+            return JNTFirebaseService.parseStandardDate(str);
+        }
         if (typeof str === 'number') return new Date(str);
 
         const s = String(str).trim();

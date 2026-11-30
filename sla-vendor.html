@@ -721,27 +721,20 @@
                 </div>
                 <div class="form-row-2">
                     <div class="form-field">
-                        <label for="sla-new-tanggal"
-                            style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 5px;">
+                        <label for="sla-new-tanggal" style="display:block; margin-bottom: 5px;">
                             <span>Jam Berangkat (Mobil Keluar) <span style="color:#EF4444;">*</span></span>
-                            <span
-                                style="background: #1E3A8A; color: #93C5FD; border: 1px solid #3B82F6; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: 0.5px;">24
-                                JAM WIB</span>
                         </label>
-                        <div
-                            style="display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; align-items: center;">
-                            <input type="date" id="sla-new-tanggal" required
-                                style="background-color: #172030; color: #FFF; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 8px; width: 100%; font-size: 12.5px; font-weight: 600;">
-                            <select id="sla-new-jam" required
-                                style="background-color: #172030; color: #FFF; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 6px; width: 100%; font-size: 12.5px; font-weight: 700;">
-                            </select>
-                            <div style="display: flex; align-items: center; gap: 4px;">
-                                <select id="sla-new-menit" required
-                                    style="background-color: #172030; color: #FFF; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 6px; width: 100%; font-size: 12.5px; font-weight: 700;">
-                                </select>
-                                <span
-                                    style="font-size: 10.5px; font-weight: 800; color: #38BDF8; background: #0F172A; border: 1px solid #38BDF8; padding: 7px 5px; border-radius: 5px; line-height: 1; user-select: none;">WIB</span>
-                            </div>
+                        <div style="position: relative; display: flex; align-items: center;">
+                            <input type="text" id="sla-new-tanggal" required autocomplete="off"
+                                placeholder="MM-DD-YYYY HH:mm (Bisa ketik / copas)"
+                                style="background-color: #172030; color: #FFF; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 36px 9px 10px; width: 100%; font-size: 13px; font-weight: 600;">
+                            <input type="datetime-local" id="sla-new-tanggal-picker" tabindex="-1"
+                                style="position: absolute; right: 6px; width: 26px; height: 26px; opacity: 0; pointer-events: none;">
+                            <button type="button" onclick="openCombinedDateTimePicker('sla-new-tanggal', 'sla-new-tanggal-picker')"
+                                title="Pilih Tanggal & Jam dari Kalender"
+                                style="position: absolute; right: 6px; background: none; border: none; color: #94A3B8; cursor: pointer; padding: 4px; display: flex; align-items: center; justify-content: center;">
+                                📅
+                            </button>
                         </div>
                     </div>
                     <div class="form-field">
@@ -810,32 +803,25 @@
             <form id="form-update-sla-outbound" style="padding: 14px 18px 18px; overflow-y: auto; flex: 1;">
                 <input type="hidden" id="sla-out-kode-tugas" value="">
 
-                <!-- Waktu Kedatangan Aktual (24 Jam WIB) -->
+                <!-- Waktu Kedatangan Aktual -->
                 <div class="form-field" style="margin-bottom: 12px;">
-                    <label
-                        style="font-size: 11px; font-weight: 700; color: #94A3B8; text-transform: uppercase; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+                    <label for="sla-out-tanggal"
+                        style="font-size: 11px; font-weight: 700; color: #94A3B8; text-transform: uppercase; margin-bottom: 6px; display: block;">
                         <span>Waktu Kedatangan Aktual (Mobil Masuk Gateway) <span
                                 style="color: #EF4444;">*</span></span>
-                        <span
-                            style="background: #1E3A8A; color: #93C5FD; border: 1px solid #3B82F6; padding: 1px 7px; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: 0.5px;">24
-                            JAM WIB</span>
                     </label>
-                    <div style="display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; align-items: center;">
-                        <input type="date" id="sla-out-tanggal" required
-                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 10px; font-size: 13px; width: 100%; font-weight: 600; outline: none; transition: border-color 0.2s;"
+                    <div style="position: relative; display: flex; align-items: center;">
+                        <input type="text" id="sla-out-tanggal" required autocomplete="off"
+                            placeholder="MM-DD-YYYY HH:mm (Bisa ketik / copas)"
+                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 36px 9px 12px; font-size: 13px; width: 100%; font-weight: 600; outline: none; transition: border-color 0.2s;"
                             onfocus="this.style.borderColor='#3B82F6'" onblur="this.style.borderColor='#334155'">
-                        <select id="sla-out-jam" required
-                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 8px; font-size: 13px; width: 100%; font-weight: 700; outline: none; transition: border-color 0.2s;"
-                            onfocus="this.style.borderColor='#3B82F6'" onblur="this.style.borderColor='#334155'">
-                        </select>
-                        <div style="display: flex; align-items: center; gap: 6px;">
-                            <select id="sla-out-menit" required
-                                style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 8px; font-size: 13px; width: 100%; font-weight: 700; outline: none; transition: border-color 0.2s;"
-                                onfocus="this.style.borderColor='#3B82F6'" onblur="this.style.borderColor='#334155'">
-                            </select>
-                            <span
-                                style="font-size: 11px; font-weight: 800; color: #38BDF8; background: #0F172A; border: 1px solid #38BDF8; padding: 8px 6px; border-radius: 6px; line-height: 1; user-select: none;">WIB</span>
-                        </div>
+                        <input type="datetime-local" id="sla-out-tanggal-picker" tabindex="-1"
+                            style="position: absolute; right: 8px; width: 26px; height: 26px; opacity: 0; pointer-events: none;">
+                        <button type="button" onclick="openCombinedDateTimePicker('sla-out-tanggal', 'sla-out-tanggal-picker')"
+                            title="Pilih Tanggal & Jam dari Kalender"
+                            style="position: absolute; right: 8px; background: none; border: none; color: #94A3B8; cursor: pointer; padding: 4px; display: flex; align-items: center; justify-content: center;">
+                            📅
+                        </button>
                     </div>
                 </div>
 
@@ -976,27 +962,20 @@
 
                 <div class="form-row-2">
                     <div class="form-field">
-                        <label for="sla-ret-tanggal"
-                            style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 5px;">
+                        <label for="sla-ret-tanggal" style="display:block; margin-bottom: 5px;">
                             <span>Jam Berangkat Gateway (Mobil Keluar) <span style="color:#EF4444;">*</span></span>
-                            <span
-                                style="background: #1E3A8A; color: #93C5FD; border: 1px solid #3B82F6; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: 0.5px;">24
-                                JAM WIB</span>
                         </label>
-                        <div
-                            style="display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; align-items: center;">
-                            <input type="date" id="sla-ret-tanggal" required
-                                style="background-color: #172030; color: #FFF; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 8px; width: 100%; font-size: 12.5px; font-weight: 600;">
-                            <select id="sla-ret-jam" required
-                                style="background-color: #172030; color: #FFF; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 6px; width: 100%; font-size: 12.5px; font-weight: 700;">
-                            </select>
-                            <div style="display: flex; align-items: center; gap: 4px;">
-                                <select id="sla-ret-menit" required
-                                    style="background-color: #172030; color: #FFF; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 6px; width: 100%; font-size: 12.5px; font-weight: 700;">
-                                </select>
-                                <span
-                                    style="font-size: 10.5px; font-weight: 800; color: #38BDF8; background: #0F172A; border: 1px solid #38BDF8; padding: 7px 5px; border-radius: 5px; line-height: 1; user-select: none;">WIB</span>
-                            </div>
+                        <div style="position: relative; display: flex; align-items: center;">
+                            <input type="text" id="sla-ret-tanggal" required autocomplete="off"
+                                placeholder="MM-DD-YYYY HH:mm (Bisa ketik / copas)"
+                                style="background-color: #172030; color: #FFF; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 36px 9px 10px; width: 100%; font-size: 13px; font-weight: 600;">
+                            <input type="datetime-local" id="sla-ret-tanggal-picker" tabindex="-1"
+                                style="position: absolute; right: 6px; width: 26px; height: 26px; opacity: 0; pointer-events: none;">
+                            <button type="button" onclick="openCombinedDateTimePicker('sla-ret-tanggal', 'sla-ret-tanggal-picker')"
+                                title="Pilih Tanggal & Jam dari Kalender"
+                                style="position: absolute; right: 6px; background: none; border: none; color: #94A3B8; cursor: pointer; padding: 4px; display: flex; align-items: center; justify-content: center;">
+                                📅
+                            </button>
                         </div>
                     </div>
                     <div class="form-field">
@@ -1069,29 +1048,24 @@
                 <input type="hidden" id="sla-ret-upd-kode-balikan" value="">
                 <input type="hidden" id="sla-ret-upd-kode-asal" value="">
 
-                <!-- Waktu Kedatangan Aktual di JKT999 (24 Jam WIB) -->
+                <!-- Waktu Kedatangan Aktual di JKT999 -->
                 <div class="form-field" style="margin-bottom: 12px;">
-                    <label
-                        style="font-size: 11px; font-weight: 700; color: #94A3B8; text-transform: uppercase; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+                    <label for="sla-ret-upd-tanggal"
+                        style="font-size: 11px; font-weight: 700; color: #94A3B8; text-transform: uppercase; margin-bottom: 6px; display: block;">
                         <span>Waktu Sampai di JKT999 (Mobil Masuk) <span style="color: #EF4444;">*</span></span>
-                        <span
-                            style="background: #1E3A8A; color: #93C5FD; border: 1px solid #3B82F6; padding: 1px 7px; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: 0.5px;">24
-                            JAM WIB</span>
                     </label>
-                    <div style="display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; align-items: center;">
-                        <input type="date" id="sla-ret-upd-tanggal" required
-                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 10px; font-size: 13px; width: 100%; font-weight: 600; outline: none; transition: border-color 0.2s;"
+                    <div style="position: relative; display: flex; align-items: center;">
+                        <input type="text" id="sla-ret-upd-tanggal" required autocomplete="off"
+                            placeholder="MM-DD-YYYY HH:mm (Bisa ketik / copas)"
+                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 36px 9px 12px; font-size: 13px; width: 100%; font-weight: 600; outline: none; transition: border-color 0.2s;"
                             onfocus="this.style.borderColor='#3B82F6'" onblur="this.style.borderColor='#334155'">
-                        <select id="sla-ret-upd-jam" required
-                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 8px; font-size: 13px; width: 100%; font-weight: 700; outline: none; transition: border-color 0.2s;">
-                        </select>
-                        <div style="display: flex; align-items: center; gap: 6px;">
-                            <select id="sla-ret-upd-menit" required
-                                style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 8px; font-size: 13px; width: 100%; font-weight: 700; outline: none; transition: border-color 0.2s;">
-                            </select>
-                            <span
-                                style="font-size: 11px; font-weight: 800; color: #38BDF8; background: #0F172A; border: 1px solid #38BDF8; padding: 8px 6px; border-radius: 6px; line-height: 1; user-select: none;">WIB</span>
-                        </div>
+                        <input type="datetime-local" id="sla-ret-upd-tanggal-picker" tabindex="-1"
+                            style="position: absolute; right: 8px; width: 26px; height: 26px; opacity: 0; pointer-events: none;">
+                        <button type="button" onclick="openCombinedDateTimePicker('sla-ret-upd-tanggal', 'sla-ret-upd-tanggal-picker')"
+                            title="Pilih Tanggal & Jam dari Kalender"
+                            style="position: absolute; right: 8px; background: none; border: none; color: #94A3B8; cursor: pointer; padding: 4px; display: flex; align-items: center; justify-content: center;">
+                            📅
+                        </button>
                     </div>
                 </div>
 
@@ -2466,58 +2440,16 @@
                 renderFilteredSLATables();
             }
 
-            // ── DATETIME PICKER & VALIDATION HELPERS (24 JAM WIB) ───────────────
-            function initWIBTimeDropdowns(jamSelectId, menitSelectId) {
-                var jamEl = document.getElementById(jamSelectId);
-                var menitEl = document.getElementById(menitSelectId);
-                if (jamEl && jamEl.options.length < 24) {
-                    var jHtml = '';
-                    for (var h = 0; h < 24; h++) {
-                        var val = String(h).padStart(2, '0');
-                        jHtml += '<option value="' + val + '">' + val + '</option>';
-                    }
-                    jamEl.innerHTML = jHtml;
+            // ── COMBINED DATETIME PICKER & UNIVERSAL COPY-PASTE PARSER (MM-DD-YYYY HH:mm) ──
+            function formatStandardDateTimeStr(dateInput) {
+                if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.formatStandardDateTime === 'function') {
+                    var parsed = JNTFirebaseService.parseStandardDate(dateInput);
+                    if (parsed) return JNTFirebaseService.formatStandardDateTime(parsed);
                 }
-                if (menitEl && menitEl.options.length < 60) {
-                    var mHtml = '';
-                    for (var m = 0; m < 60; m++) {
-                        var valM = String(m).padStart(2, '0');
-                        mHtml += '<option value="' + valM + '">' + valM + '</option>';
-                    }
-                    menitEl.innerHTML = mHtml;
-                }
-            }
-
-            function setWIBDateTimeFields(tanggalId, jamId, menitId, dateInput) {
-                initWIBTimeDropdowns(jamId, menitId);
-                var d;
-                if (!dateInput) {
-                    d = new Date();
-                } else if (dateInput instanceof Date) {
-                    d = dateInput;
-                } else {
-                    d = parseCustomDate(dateInput) || new Date();
-                }
+                var d = (dateInput instanceof Date) ? dateInput : parseCustomDate(dateInput);
+                if (!d || isNaN(d.getTime())) return '';
                 var pad = function (n) { return String(n).padStart(2, '0'); };
-                var tEl = document.getElementById(tanggalId);
-                if (tEl) tEl.value = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-                var jEl = document.getElementById(jamId);
-                if (jEl) jEl.value = pad(d.getHours());
-                var mEl = document.getElementById(menitId);
-                if (mEl) mEl.value = pad(d.getMinutes());
-            }
-
-            function getWIBDateTimeString(tanggalId, jamId, menitId) {
-                var tEl = document.getElementById(tanggalId);
-                var tVal = tEl ? tEl.value.trim() : '';
-                var jEl = document.getElementById(jamId);
-                var jVal = (jEl && jEl.value ? jEl.value : '00').padStart(2, '0');
-                var mEl = document.getElementById(menitId);
-                var mVal = (mEl && mEl.value ? mEl.value : '00').padStart(2, '0');
-                if (!tVal) return '';
-                var parts = tVal.split('-');
-                if (parts.length < 3) return '';
-                return parts[1] + '-' + parts[2] + '-' + parts[0] + ' ' + jVal + ':' + mVal;
+                return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '-' + d.getFullYear() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
             }
 
             function formatToDatetimeLocal(d) {
@@ -2527,11 +2459,70 @@
 
             function convertDatetimeLocalToCustomStr(val) {
                 if (!val) return '';
-                var parts = val.split('T');
-                if (parts.length < 2) return val;
-                var dateParts = parts[0].split('-');
-                if (dateParts.length < 3) return val;
-                return dateParts[1] + '-' + dateParts[2] + '-' + dateParts[0] + ' ' + parts[1];
+                return formatStandardDateTimeStr(val) || val;
+            }
+
+            function bindCombinedDateTimeField(tanggalId) {
+                var tEl = document.getElementById(tanggalId);
+                if (!tEl || tEl.getAttribute('data-dt-bound') === '1') return;
+                tEl.setAttribute('data-dt-bound', '1');
+
+                var normalizeInput = function () {
+                    var rawVal = (tEl.value || '').trim();
+                    if (!rawVal) return;
+                    var formatted = formatStandardDateTimeStr(rawVal);
+                    if (formatted) {
+                        tEl.value = formatted;
+                    }
+                };
+
+                tEl.addEventListener('paste', function () {
+                    setTimeout(normalizeInput, 15);
+                });
+                tEl.addEventListener('blur', normalizeInput);
+                tEl.addEventListener('change', normalizeInput);
+
+                var pickerEl = document.getElementById(tanggalId + '-picker');
+                if (pickerEl) {
+                    pickerEl.addEventListener('change', function () {
+                        if (pickerEl.value) {
+                            var fmt = formatStandardDateTimeStr(pickerEl.value);
+                            if (fmt) tEl.value = fmt;
+                        }
+                    });
+                }
+            }
+
+            window.openCombinedDateTimePicker = function (tanggalId, pickerId) {
+                bindCombinedDateTimeField(tanggalId);
+                var tEl = document.getElementById(tanggalId);
+                var pickerEl = document.getElementById(pickerId);
+                if (!pickerEl) return;
+                var d = (tEl && tEl.value) ? ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.parseStandardDate) ? JNTFirebaseService.parseStandardDate(tEl.value) : parseCustomDate(tEl.value)) : new Date();
+                if (!d || isNaN(d.getTime())) d = new Date();
+                pickerEl.value = formatToDatetimeLocal(d);
+                if (typeof pickerEl.showPicker === 'function') {
+                    try { pickerEl.showPicker(); return; } catch (_) { }
+                }
+                pickerEl.focus();
+                pickerEl.click();
+            };
+
+            function setWIBDateTimeFields(tanggalId, jamId, menitId, dateInput) {
+                bindCombinedDateTimeField(tanggalId);
+                var tEl = document.getElementById(tanggalId);
+                if (!tEl) return;
+                var formatted = formatStandardDateTimeStr(dateInput || new Date()) || formatStandardDateTimeStr(new Date());
+                tEl.value = formatted;
+            }
+
+            function getWIBDateTimeString(tanggalId, jamId, menitId) {
+                var tEl = document.getElementById(tanggalId);
+                var tVal = tEl ? tEl.value.trim() : '';
+                if (!tVal) return '';
+                var formatted = formatStandardDateTimeStr(tVal);
+                if (formatted && tEl) tEl.value = formatted;
+                return formatted || '';
             }
 
             // ── INPUT SANITIZERS & AUTO FORMATTERS ─────────────────────────────
@@ -2616,6 +2607,11 @@
                             }
                         });
                     }
+                });
+
+                // 4. Kolom Tanggal & Jam Gabungan: otomatis konversi format apapun dari hasil ketik / copas ke format sistem (MM-DD-YYYY HH:mm)
+                ['sla-new-tanggal', 'sla-out-tanggal', 'sla-ret-tanggal', 'sla-ret-upd-tanggal'].forEach(function (id) {
+                    bindCombinedDateTimeField(id);
                 });
             }
 

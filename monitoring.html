@@ -957,34 +957,17 @@
                 diisi.</span>
         </div>
 
-        <!-- Jenis Update & Status -->
-        <div class="form-row-2" style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
-            <div class="form-field">
-                <label for="mon-jenis-update"
-                    style="font-size: 11px; font-weight: 700; color: #64748B; display: block; margin-bottom: 3px; text-transform: uppercase; letter-spacing: 0.4px;">Jenis
-                    Update</label>
-                <select id="mon-jenis-update"
-                    style="background-color: #1E293B; border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; color: #F1F5F9; width: 100%; font-size: 13px;">
-                    <option value="Lokasi Normal">🟢 Lokasi Normal (Lancar)</option>
-                    <option value="Istirahat">☕ Istirahat / Rest Area</option>
-                    <option value="Berhenti">🛑 Berhenti / Macet</option>
-                    <option value="Menunggu">⏳ Menunggu Antrean</option>
-                    <option value="Trouble">⚠️ Kendala / Trouble</option>
-                    <option value="Laka">💥 Kecelakaan / Laka</option>
-                </select>
-            </div>
-            <div class="form-field">
-                <label for="mon-status-perjalanan"
-                    style="font-size: 11px; font-weight: 700; color: #64748B; display: block; margin-bottom: 3px; text-transform: uppercase; letter-spacing: 0.4px;">Status
-                    Perjalanan</label>
-                <select id="mon-status-perjalanan"
-                    style="background-color: #1E293B; border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; color: #F1F5F9; width: 100%; font-size: 13px;">
-                    <option value="ON PROGRESS">🔵 ON PROGRESS</option>
-                    <option value="TRANSIT">📍 TRANSIT</option>
-                    <option value="COMPLETED">🟢 COMPLETED</option>
-                    <option value="KENDALA">🔴 KENDALA / TROUBLE</option>
-                </select>
-            </div>
+        <!-- Status Perjalanan -->
+        <div class="form-field" style="margin-bottom: 10px;">
+            <label for="mon-status-perjalanan"
+                style="font-size: 11px; font-weight: 700; color: #64748B; display: block; margin-bottom: 3px; text-transform: uppercase; letter-spacing: 0.4px;">Status
+                Perjalanan</label>
+            <select id="mon-status-perjalanan"
+                style="background-color: #1E293B; border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; color: #F1F5F9; width: 100%; font-size: 13px;">
+                <option value="ON PROGRESS">🔵 ON PROGRESS</option>
+                <option value="COMPLETED">🟢 COMPLETED</option>
+                <option value="KENDALA">🔴 KENDALA / TROUBLE</option>
+            </select>
         </div>
 
         <!-- Keterangan & Waktu (1 row) -->
@@ -1063,32 +1046,25 @@
                 onsubmit="submitSelesaiPerjalanan(event)">
                 <input type="hidden" id="selesai-kode-tugas" value="">
 
-                <!-- Tanggal & Jam Sampai Aktual (24 Jam WIB) -->
+                <!-- Tanggal & Jam Sampai Aktual -->
                 <div class="form-field" style="margin-bottom: 12px;">
                     <label for="selesai-tanggal"
-                        style="font-size: 11px; font-weight: 700; color: #94A3B8; text-transform: uppercase; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+                        style="font-size: 11px; font-weight: 700; color: #94A3B8; text-transform: uppercase; margin-bottom: 6px; display: block;">
                         <span>Waktu Kedatangan Aktual (Mobil Masuk Gateway) <span
                                 style="color: #EF4444;">*</span></span>
-                        <span
-                            style="background: #1E3A8A; color: #93C5FD; border: 1px solid #3B82F6; padding: 1px 7px; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: 0.5px;">24
-                            JAM WIB</span>
                     </label>
-                    <div style="display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; align-items: center;">
-                        <input type="date" id="selesai-tanggal" required
-                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 10px; font-size: 13px; width: 100%; font-weight: 600; outline: none; transition: border-color 0.2s;"
+                    <div style="position: relative; display: flex; align-items: center;">
+                        <input type="text" id="selesai-tanggal" required autocomplete="off"
+                            placeholder="MM-DD-YYYY HH:mm (Bisa ketik / copas)"
+                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 36px 9px 12px; font-size: 13px; width: 100%; font-weight: 600; outline: none; transition: border-color 0.2s;"
                             onfocus="this.style.borderColor='#3B82F6'" onblur="this.style.borderColor='#334155'">
-                        <select id="selesai-jam" required
-                            style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 8px; font-size: 13px; width: 100%; font-weight: 700; outline: none; transition: border-color 0.2s;"
-                            onfocus="this.style.borderColor='#3B82F6'" onblur="this.style.borderColor='#334155'">
-                        </select>
-                        <div style="display: flex; align-items: center; gap: 6px;">
-                            <select id="selesai-menit" required
-                                style="background: #1E293B; color: #F1F5F9; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 8px; font-size: 13px; width: 100%; font-weight: 700; outline: none; transition: border-color 0.2s;"
-                                onfocus="this.style.borderColor='#3B82F6'" onblur="this.style.borderColor='#334155'">
-                            </select>
-                            <span
-                                style="font-size: 11px; font-weight: 800; color: #38BDF8; background: #0F172A; border: 1px solid #38BDF8; padding: 8px 6px; border-radius: 6px; line-height: 1; user-select: none;">WIB</span>
-                        </div>
+                        <input type="datetime-local" id="selesai-tanggal-picker" tabindex="-1"
+                            style="position: absolute; right: 8px; width: 26px; height: 26px; opacity: 0; pointer-events: none;">
+                        <button type="button" onclick="openCombinedDateTimePicker('selesai-tanggal', 'selesai-tanggal-picker')"
+                            title="Pilih Tanggal & Jam dari Kalender"
+                            style="position: absolute; right: 8px; background: none; border: none; color: #94A3B8; cursor: pointer; padding: 4px; display: flex; align-items: center; justify-content: center;">
+                            📅
+                        </button>
                     </div>
                 </div>
 
@@ -1312,22 +1288,6 @@
                 onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('sqp-submit').click();}">
         </div>
 
-        <!-- Jenis update -->
-        <div style="margin-bottom:8px;">
-            <label
-                style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase; display:block; margin-bottom:3px;">Jenis
-                Update</label>
-            <select id="sqp-jenis"
-                style="width:100%; background:#1E293B; color:#F1F5F9; border:1px solid #334155; border-radius:8px; padding:6px 10px; font-size:12px;">
-                <option value="Lokasi Normal">🟢 Lokasi Normal</option>
-                <option value="Istirahat">☕ Istirahat / Rest Area</option>
-                <option value="Berhenti">🛑 Berhenti / Macet</option>
-                <option value="Menunggu">⏳ Menunggu Antrean</option>
-                <option value="Trouble">⚠️ Trouble / Kendala</option>
-                <option value="Laka">💥 Kecelakaan / Laka</option>
-            </select>
-        </div>
-
         <!-- Keterangan (opsional) -->
         <div style="margin-bottom:10px;">
             <label
@@ -1346,7 +1306,6 @@
             <select id="sqp-status"
                 style="width:100%; background:#1E293B; color:#F1F5F9; border:1px solid #334155; border-radius:8px; padding:6px 10px; font-size:12px;">
                 <option value="ON PROGRESS">🔵 ON PROGRESS</option>
-                <option value="TRANSIT">📍 TRANSIT</option>
                 <option value="COMPLETED">🟢 COMPLETED</option>
                 <option value="KENDALA">🔴 KENDALA</option>
             </select>
@@ -2223,55 +2182,76 @@
             // ═══════════════════════════════════════════════════════
             let _selectedFotoFile = null;
 
-            function initWIBTimeDropdowns(jamSelectId, menitSelectId) {
-                const jamEl = document.getElementById(jamSelectId);
-                const menitEl = document.getElementById(menitSelectId);
-                if (jamEl && jamEl.options.length < 24) {
-                    let jHtml = '';
-                    for (let h = 0; h < 24; h++) {
-                        const val = String(h).padStart(2, '0');
-                        jHtml += `<option value="${val}">${val}</option>`;
-                    }
-                    jamEl.innerHTML = jHtml;
+            function formatStandardDateTimeStr(dateInput) {
+                if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.formatStandardDateTime === 'function') {
+                    const parsed = JNTFirebaseService.parseStandardDate(dateInput);
+                    if (parsed) return JNTFirebaseService.formatStandardDateTime(parsed);
                 }
-                if (menitEl && menitEl.options.length < 60) {
-                    let mHtml = '';
-                    for (let m = 0; m < 60; m++) {
-                        const val = String(m).padStart(2, '0');
-                        mHtml += `<option value="${val}">${val}</option>`;
-                    }
-                    menitEl.innerHTML = mHtml;
+                const d = (dateInput instanceof Date) ? dateInput : parseCustomDate(dateInput);
+                if (!d || isNaN(d.getTime())) return '';
+                const pad = n => String(n).padStart(2, '0');
+                return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+            }
+
+            function bindCombinedDateTimeField(tanggalId) {
+                const tEl = document.getElementById(tanggalId);
+                if (!tEl || tEl.getAttribute('data-dt-bound') === '1') return;
+                tEl.setAttribute('data-dt-bound', '1');
+
+                const normalizeInput = () => {
+                    const rawVal = (tEl.value || '').trim();
+                    if (!rawVal) return;
+                    const formatted = formatStandardDateTimeStr(rawVal);
+                    if (formatted) tEl.value = formatted;
+                };
+
+                tEl.addEventListener('paste', () => setTimeout(normalizeInput, 15));
+                tEl.addEventListener('blur', normalizeInput);
+                tEl.addEventListener('change', normalizeInput);
+
+                const pickerEl = document.getElementById(tanggalId + '-picker');
+                if (pickerEl) {
+                    pickerEl.addEventListener('change', () => {
+                        if (pickerEl.value) {
+                            const fmt = formatStandardDateTimeStr(pickerEl.value);
+                            if (fmt) tEl.value = fmt;
+                        }
+                    });
                 }
             }
 
-            function setWIBDateTimeFields(tanggalId, jamId, menitId, dateInput) {
-                initWIBTimeDropdowns(jamId, menitId);
-                let d;
-                if (!dateInput) {
-                    d = new Date();
-                } else if (dateInput instanceof Date) {
-                    d = dateInput;
-                } else {
-                    d = parseCustomDate(dateInput) || new Date();
-                }
-                const pad = n => String(n).padStart(2, '0');
+            window.openCombinedDateTimePicker = (tanggalId, pickerId) => {
+                bindCombinedDateTimeField(tanggalId);
                 const tEl = document.getElementById(tanggalId);
-                if (tEl) tEl.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-                const jEl = document.getElementById(jamId);
-                if (jEl) jEl.value = pad(d.getHours());
-                const mEl = document.getElementById(menitId);
-                if (mEl) mEl.value = pad(d.getMinutes());
+                const pickerEl = document.getElementById(pickerId);
+                if (!pickerEl) return;
+                let d = (tEl && tEl.value) ? ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.parseStandardDate) ? JNTFirebaseService.parseStandardDate(tEl.value) : parseCustomDate(tEl.value)) : new Date();
+                if (!d || isNaN(d.getTime())) d = new Date();
+                const pad = n => String(n).padStart(2, '0');
+                pickerEl.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                if (typeof pickerEl.showPicker === 'function') {
+                    try { pickerEl.showPicker(); return; } catch (_) { }
+                }
+                pickerEl.focus();
+                pickerEl.click();
+            };
+
+            function setWIBDateTimeFields(tanggalId, jamId, menitId, dateInput) {
+                bindCombinedDateTimeField(tanggalId);
+                const tEl = document.getElementById(tanggalId);
+                if (!tEl) return;
+                tEl.value = formatStandardDateTimeStr(dateInput || new Date()) || formatStandardDateTimeStr(new Date());
             }
 
             function getWIBDateTimeString(tanggalId, jamId, menitId) {
-                const tVal = (document.getElementById(tanggalId)?.value || '').trim();
-                const jVal = (document.getElementById(jamId)?.value || '00').padStart(2, '0');
-                const mVal = (document.getElementById(menitId)?.value || '00').padStart(2, '0');
+                const tEl = document.getElementById(tanggalId);
+                const tVal = (tEl?.value || '').trim();
                 if (!tVal) return '';
-                const parts = tVal.split('-');
-                if (parts.length < 3) return '';
-                return `${parts[1]}-${parts[2]}-${parts[0]} ${jVal}:${mVal}`;
+                const formatted = formatStandardDateTimeStr(tVal);
+                if (formatted && tEl) tEl.value = formatted;
+                return formatted || '';
             }
+            bindCombinedDateTimeField('selesai-tanggal');
 
             window.openSelesaiModal = (kodeTugas) => {
                 if (!kodeTugas) return;
@@ -3618,8 +3598,8 @@
                 const kodeTugas = (window._activeCheckinKodeTugas || (selEl ? (selEl.value || selEl.getAttribute('data-locked-value') || '') : '')).trim();
                 const slotKey = (document.getElementById('mon-slot-select')?.value || '').trim();
                 const lokasi = (document.getElementById('mon-posisi-lokasi')?.value || '').trim();
-                const jenisUpdate = (document.getElementById('mon-jenis-update')?.value || 'Lokasi Normal').trim();
                 const statusPerjalanan = (document.getElementById('mon-status-perjalanan')?.value || 'ON PROGRESS').trim();
+                const jenisUpdate = statusPerjalanan === 'KENDALA' ? 'Trouble' : (statusPerjalanan === 'COMPLETED' ? 'Sampai' : 'Lokasi Normal');
                 const keterangan = (document.getElementById('mon-keterangan')?.value || '').trim();
                 const rawJamUpdate = (document.getElementById('mon-jam-update-aktual')?.value || '').trim();
                 const jamUpdateAktual = rawJamUpdate.replace(/\s*WIB/i, '').trim();
@@ -3874,7 +3854,6 @@
 
             // Reset form
             lokasiEl.value = existingLokasi;
-            document.getElementById('sqp-jenis').value = 'Lokasi Normal';
             document.getElementById('sqp-ket').value = '';
             document.getElementById('sqp-status').value = 'ON PROGRESS';
             errEl.style.display = 'none';
@@ -3954,8 +3933,8 @@
                 const user = window.firebase?.auth?.()?.currentUser;
                 const inputBy = (user?.displayName || user?.email || 'Operator').split('@')[0];
                 const keterangan = document.getElementById('sqp-ket').value.trim();
-                const jenisUpdate = document.getElementById('sqp-jenis').value;
                 const statusPerjalanan = document.getElementById('sqp-status').value;
+                const jenisUpdate = statusPerjalanan === 'KENDALA' ? 'Trouble' : (statusPerjalanan === 'COMPLETED' ? 'Sampai' : 'Lokasi Normal');
                 const jamUpdateAktual = (typeof window.jntFormatDateTime === 'function')
                     ? window.jntFormatDateTime(new Date())
                     : JNTFirebaseService.formatStandardDateTime(new Date());
