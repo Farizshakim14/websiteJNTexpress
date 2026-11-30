@@ -424,7 +424,6 @@
                         <div class="sla-card-title-group">
                             <h3 class="sla-card-title" id="title-sla-outbound">Perhitungan SLA Berangkat (Outbound Trip)
                             </h3>
-                            <span class="sla-card-badge">&#9679; LIVE MONITORING</span>
                         </div>
                         <div class="sla-card-actions">
                             <button class="btn-sla-primary-action" id="btn-input-keberangkatan"
@@ -508,7 +507,7 @@
                         </div>
                         <div class="sla-card-actions">
                             <button class="btn-sla-primary-action" id="btn-input-balikan"
-                                onclick="openAddSLAReturnModal()">
+                                onclick="openAddSLAReturnModal()" style="display: none;">
                                 <span>🔄</span> Input Keberangkatan Balikan
                             </button>
                             <button class="btn-sla-secondary-action" id="btn-update-sla-return"
@@ -2313,6 +2312,7 @@
             }
 
             // Sembunyikan / Tampilkan Tombol Aksi sesuai Sheet Vendor aktif:
+            // Tombol Input Perjalanan (Keberangkatan & Balikan) HANYA muncul di sheet per-vendor, tidak muncul di sheet SEMUA VENDOR
             var btnInput = document.getElementById('btn-input-keberangkatan');
             var btnUpdate = document.getElementById('btn-update-sla-outbound');
             var btnInputRet = document.getElementById('btn-input-balikan');
@@ -2320,16 +2320,14 @@
 
             if (cur === 'ALL') {
                 if (btnInput) {
-                    btnInput.style.display = 'inline-flex';
-                    btnInput.innerHTML = '&#128666; Input Keberangkatan';
+                    btnInput.style.display = 'none';
                 }
                 if (btnUpdate) {
                     btnUpdate.style.display = 'inline-flex';
                     btnUpdate.innerHTML = '&#9999;&#65039; Update SLA';
                 }
                 if (btnInputRet) {
-                    btnInputRet.style.display = 'inline-flex';
-                    btnInputRet.innerHTML = '<span>🔄</span> Input Keberangkatan Balikan';
+                    btnInputRet.style.display = 'none';
                 }
                 if (btnUpdateRet) {
                     btnUpdateRet.style.display = 'inline-flex';
