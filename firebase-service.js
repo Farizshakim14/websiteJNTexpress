@@ -1036,16 +1036,17 @@ const JNTFirebaseService = {
         if (typeof value === 'number') {
             // Deteksi Excel serial number (antara tahun 2000 s/d 2100: ~36526 s/d ~73050)
             if (value > 30000 && value < 80000) {
-                const utcDays = Math.floor(value - 25569);
-                const utcValue = utcDays * 86400;
-                const fractionalDay = value - Math.floor(value) + 0.0000001;
-                let totalSeconds = Math.floor(86400 * fractionalDay);
-                const seconds = totalSeconds % 60;
-                totalSeconds -= seconds;
-                const hours = Math.floor(totalSeconds / (60 * 60));
-                const minutes = Math.floor(totalSeconds / 60) % 60;
-                const d = new Date(utcValue * 1000);
-                return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hours, minutes, seconds);
+                // Pure UTC rounded seconds math: bebas bias zona waktu & bebas truncating 09:30 -> 09:29
+                const totalSec = Math.round((value - 25569) * 86400);
+                const d = new Date(totalSec * 1000);
+                return new Date(
+                    d.getUTCFullYear(),
+                    d.getUTCMonth(),
+                    d.getUTCDate(),
+                    d.getUTCHours(),
+                    d.getUTCMinutes(),
+                    d.getUTCSeconds()
+                );
             }
             const d = new Date(value);
             return isNaN(d.getTime()) ? null : d;
@@ -1173,9 +1174,36 @@ const JNTFirebaseService = {
             } else if (p2 > 12) {
                 monthIdx = p1 - 1;
                 day = p2;
-            } else {
+            } else if (p1 === p2) {
                 monthIdx = p1 - 1;
                 day = p2;
+            } else {
+                // Disambiguasi cerdas MM-DD vs DD-MM (mencegah "03/12/2026" = 3 Des terbaca 12 Maret -> OVERDUE 6400 jam!)
+                const ref = (referenceDate instanceof Date && !isNaN(referenceDate.getTime())) ? referenceDate : new Date();
+                const refMs = ref.getTime();
+                const candMD = new Date(y, p1 - 1, p2, hh, mm, ss);
+                const candDM = new Date(y, p2 - 1, p1, hh, mm, ss);
+                const diffMD = Math.abs(candMD.getTime() - refMs);
+                const diffDM = Math.abs(candDM.getTime() - refMs);
+                const DAY_MS = 86400000;
+                const usesSlashOrDot = /[\/\.]/.test(m[0].slice(0, 10));
+
+                // Jika salah satu interpretasi dekat dengan waktu operasional saat ini (<= 45 hari)
+                // sementara interpretasi satunya terpaut jauh (> 45 hari), pilih yang dekat!
+                if (diffDM <= 45 * DAY_MS && diffMD > 45 * DAY_MS) {
+                    monthIdx = p2 - 1;
+                    day = p1;
+                } else if (diffMD <= 45 * DAY_MS && diffDM > 45 * DAY_MS) {
+                    monthIdx = p1 - 1;
+                    day = p2;
+                } else if (usesSlashOrDot && diffDM <= diffMD) {
+                    // Format slash/titik (DD/MM/YYYY) standar Indonesia
+                    monthIdx = p2 - 1;
+                    day = p1;
+                } else {
+                    monthIdx = p1 - 1;
+                    day = p2;
+                }
             }
 
             const d = new Date(y, monthIdx, day, hh, mm, ss);
@@ -1631,6 +1659,135 @@ const JNTFirebaseService = {
             console.error('deleteSLAReturn error:', err);
             throw err;
         }
+    },
+
+    /**
+     * ⚡ BULK ATOMIC CASCADE DELETE (SLA Outbound, SLA Balikan & Monitoring 4H)
+     * Menghapus puluhan/ratusan Kode Tugas sekaligus dengan Firestore WriteBatch (maks 60 trip/batch)
+     * serta membersihkan seluruh cache lokal, tombstone, dan arsip hosting.
+     */
+    async deleteTripsBatchCascade(kodeList = [], isReturn = false, onProgress = null, options = {}) {
+        const cleanCodes = Array.from(new Set(
+            (Array.isArray(kodeList) ? kodeList : [])
+                .map(k => String(k || '').trim())
+                .filter(Boolean)
+        ));
+        if (cleanCodes.length === 0) return { deletedCount: 0, errorCount: 0, errors: [], failedCodes: [] };
+
+        const activeRole = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_user_role') : '') || '';
+        const normRole = this.normalizeRole ? this.normalizeRole(activeRole) : activeRole.toUpperCase();
+        const allowedDeleteRoles = new Set(['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR']);
+        if (!allowedDeleteRoles.has(normRole)) {
+            throw new Error('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT yang diizinkan menghapus data perjalanan.');
+        }
+
+        if (this._autoArchiveTimer) {
+            clearTimeout(this._autoArchiveTimer);
+            this._autoArchiveTimer = null;
+        }
+
+        const allReturns = this.getLocalStore('sla_return') || [];
+        const returnLookup = new Map();
+        allReturns.forEach(r => {
+            if (!r) return;
+            if (r.kodeTugasAsal) returnLookup.set(r.kodeTugasAsal, r);
+            if (r.kodeTugasBalikan) returnLookup.set(r.kodeTugasBalikan, r);
+            if (r.kodeBalikan) returnLookup.set(r.kodeBalikan, r);
+            if (r.id) returnLookup.set(r.id, r);
+        });
+
+        const TRIPS_PER_BATCH = 55; // 55 x max 7 ops = 385 ops (< 500 batas WriteBatch Firestore)
+        let deletedCount = 0;
+        let errorCount = 0;
+        const errors = [];
+        const failedCodes = [];
+
+        for (let start = 0; start < cleanCodes.length; start += TRIPS_PER_BATCH) {
+            const chunk = cleanCodes.slice(start, start + TRIPS_PER_BATCH);
+            const batchOps = [];
+            const archivePairs = [];
+
+            chunk.forEach(kode => {
+                const retDoc = returnLookup.get(kode) || null;
+                if (isReturn) {
+                    const targetAsal = (retDoc && (retDoc.kodeTugasAsal || retDoc.id)) || kode;
+                    const targetBalik = (retDoc && (retDoc.kodeTugasBalikan || retDoc.kodeBalikan)) || kode;
+                    this._markTripAsDeleted(targetBalik);
+                    this._purgeTripFromAllLocalCachesImmediate(targetBalik);
+                    if (targetBalik) batchOps.push({ type: 'delete', colName: 'monitoring_4h', docId: targetBalik });
+                    if (targetAsal) {
+                        batchOps.push({ type: 'delete', colName: 'sla_return', docId: targetAsal });
+                        batchOps.push({ type: 'delete', colName: 'sla_roundtrip', docId: targetAsal });
+                    }
+                    archivePairs.push([targetAsal, targetBalik]);
+                } else {
+                    const linkedBalikan = (retDoc && (retDoc.kodeTugasBalikan || retDoc.kodeBalikan)) || `${kode}-RET`;
+                    const linkedAsal = (retDoc && retDoc.kodeTugasAsal) || kode;
+                    this._markTripAsDeleted(kode, linkedBalikan);
+                    if (linkedAsal && linkedAsal !== kode) this._markTripAsDeleted(linkedAsal, linkedBalikan);
+                    this._purgeTripFromAllLocalCachesImmediate(kode, linkedBalikan);
+                    if (linkedAsal && linkedAsal !== kode) this._purgeTripFromAllLocalCachesImmediate(linkedAsal, linkedBalikan);
+
+                    batchOps.push(
+                        { type: 'delete', colName: 'sla_outbound', docId: kode },
+                        { type: 'delete', colName: 'monitoring_4h', docId: kode },
+                        { type: 'delete', colName: 'sla_return', docId: kode },
+                        { type: 'delete', colName: 'sla_roundtrip', docId: kode },
+                        { type: 'delete', colName: 'incoming', docId: kode }
+                    );
+                    if (linkedBalikan && linkedBalikan !== kode) {
+                        batchOps.push({ type: 'delete', colName: 'monitoring_4h', docId: linkedBalikan });
+                    }
+                    if (linkedAsal && linkedAsal !== kode) {
+                        batchOps.push(
+                            { type: 'delete', colName: 'sla_return', docId: linkedAsal },
+                            { type: 'delete', colName: 'sla_roundtrip', docId: linkedAsal }
+                        );
+                    }
+                    archivePairs.push([kode, linkedBalikan]);
+                }
+            });
+
+            try {
+                await this.commitAtomicBatch(batchOps, 25000);
+                // Hapus arsip hosting di latar belakang
+                Promise.all(
+                    archivePairs.map(([k1, k2]) => this.deleteTripFromHostingArchive(k1, k2).catch(() => { }))
+                ).catch(() => { });
+                deletedCount += chunk.length;
+            } catch (err) {
+                errorCount += chunk.length;
+                errors.push(err.message || String(err));
+                failedCodes.push(...chunk);
+            }
+
+            if (typeof onProgress === 'function') {
+                onProgress({
+                    processed: Math.min(start + chunk.length, cleanCodes.length),
+                    total: cleanCodes.length,
+                    deletedCount,
+                    errorCount
+                });
+            }
+        }
+
+        ['sla_outbound', 'monitoring_4h', 'incoming', 'sla_return', 'sla_roundtrip'].forEach(col => {
+            this.notifyDataMutated({ colName: col, docId: cleanCodes[0], action: 'delete', confirmed: true });
+        });
+
+        if (deletedCount > 0 && !(options && options.skipAuditLog)) {
+            const sampleCodes = cleanCodes.slice(0, 5).join(', ') + (cleanCodes.length > 5 ? ` (+${cleanCodes.length - 5} lainnya)` : '');
+            await this.logAuditEvent({
+                waktu: this.formatStandardDateTime(),
+                operator: (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || 'Supervisor',
+                shiftId: this.getActiveShiftId(),
+                modul: isReturn ? 'SLA Balikan (Bulk Delete)' : 'Bulk Delete',
+                kodeTugas: cleanCodes.length === 1 ? cleanCodes[0] : `${deletedCount} Kode Tugas`,
+                aktivitas: `[BULK DELETE] Menghapus ${deletedCount} perjalanan${isReturn ? ' balikan' : ''}: ${sampleCodes}`
+            }).catch(() => { });
+        }
+
+        return { deletedCount, errorCount, errors, failedCodes };
     },
 
     // ----------------------------------------------------
@@ -2362,9 +2519,19 @@ const JNTFirebaseService = {
                         entry.lastDocs = docs;
                         // Replace cache lokal 100% dengan snapshot resmi dari server Firestore
                         this.saveLocalStore(colName, docs);
+                        this._cachedSubData = this._cachedSubData || {};
+                        this._cachedSubData[colName] = docs;
                         entry.subscribers.forEach(fn => {
                             try { fn(docs); } catch (e) { console.warn(`[SHARED SUB ${colName}] subscriber error:`, e); }
                         });
+                        // Sinkronkan snapshot notifikasi secara pasif (0 tambahan Firestore Read!) bila koleksi terkait baru saja dimuat halaman aktif
+                        if (['troubles', 'monitoring_4h', 'sla_outbound', 'sla_return'].includes(colName)) {
+                            try {
+                                if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                                    window.dispatchEvent(new CustomEvent('jnt_notif_source_synced', { detail: { colName } }));
+                                }
+                            } catch (_) { }
+                        }
                         // Backup satu arah ke cPanel (Firestore -> cPanel JSON) di latar belakang
                         if (['incoming', 'sla_outbound', 'monitoring_4h'].includes(colName) && rawDocs.length > 0) {
                             if (this._autoArchiveTimer) clearTimeout(this._autoArchiveTimer);
@@ -2394,16 +2561,50 @@ const JNTFirebaseService = {
             };
 
             entry.restart = startFirestoreSub;
-            startFirestoreSub();
 
+            // ⚡ KUOTA OPTIMIZATION (Anti-Double-Attach):
+            // Jangan pasang onSnapshot 2x saat halaman baru dimuat! Jika Firebase Auth sedang memulihkan sesi,
+            // tunggu onAuthStateChanged selesai SEKALI baru pasang 1 listener resmi (fallback 2.5 detik jika offline).
             if (window.auth && !window.auth.currentUser) {
-                const onceAuth = window.auth.onAuthStateChanged(u => {
+                let startedOnce = false;
+                const safeStartOnce = () => {
+                    if (startedOnce) return;
+                    startedOnce = true;
+                    if (typeof entry.authUnsub === 'function') {
+                        try { entry.authUnsub(); } catch (_) { }
+                        entry.authUnsub = null;
+                    }
+                    startFirestoreSub();
+                };
+                entry.authUnsub = window.auth.onAuthStateChanged(u => {
                     if (u && !u.isAnonymous) {
-                        onceAuth();
-                        startFirestoreSub();
+                        safeStartOnce();
                     }
                 });
+                setTimeout(safeStartOnce, 2500);
+            } else {
+                startFirestoreSub();
             }
+        }
+
+        // Bersihkan semua listener aktif saat halaman ditinggalkan agar tidak menumpuk zombie listeners di Firestore
+        if (!this._unloadCleanupBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            this._unloadCleanupBound = true;
+            const cleanupAllListeners = () => {
+                if (!this._sharedListeners) return;
+                Object.values(this._sharedListeners).forEach(ent => {
+                    if (ent && typeof ent.unsubFirestore === 'function') {
+                        try { ent.unsubFirestore(); } catch (_) { }
+                        ent.unsubFirestore = null;
+                    }
+                    if (ent && typeof ent.authUnsub === 'function') {
+                        try { ent.authUnsub(); } catch (_) { }
+                        ent.authUnsub = null;
+                    }
+                });
+            };
+            window.addEventListener('pagehide', cleanupAllListeners);
+            window.addEventListener('beforeunload', cleanupAllListeners);
         }
 
         entry.subscribers.add(onDocs);
@@ -2417,6 +2618,11 @@ const JNTFirebaseService = {
         return () => {
             entry.subscribers.delete(onDocs);
             if (typeof onError === 'function') entry.errorHandlers.delete(onError);
+            if (entry.subscribers.size === 0 && typeof entry.unsubFirestore === 'function') {
+                try { entry.unsubFirestore(); } catch (_) { }
+                entry.unsubFirestore = null;
+                delete this._sharedListeners[colName];
+            }
         };
     },
 
@@ -3258,8 +3464,8 @@ const JNTFirebaseService = {
             if (monSlots && typeof monSlots === 'object') {
                 for (const [sk, sVal] of Object.entries(monSlots)) {
                     if (sVal && sVal.lokasi) {
-                        const uLoc = String(sVal.lokasi).toUpperCase();
-                        if (!uLoc.startsWith('OUT') && (uLoc.startsWith('IN') || uLoc.includes('SAMPAI') || sVal.jenisUpdate === 'Sampai')) {
+                        const uLoc = String(sVal.lokasi).toUpperCase().trim();
+                        if (!uLoc.startsWith('OUT') && (/^IN(?:\s|$|[-:(])/.test(uLoc) || uLoc.includes('GATEWAY IN') || uLoc.includes('GW IN') || uLoc.includes('SAMPAI') || sVal.jenisUpdate === 'Sampai')) {
                             const dm = sk.match(/^D(\d+)_/i);
                             if (dm) dayOffset = Math.max(0, parseInt(dm[1], 10) - 1);
                             break;
@@ -3292,40 +3498,40 @@ const JNTFirebaseService = {
         const rawUpper = raw.toUpperCase();
 
         if (rawUpper) {
-            if (rawUpper.includes('SERIKAT') || rawUpper.includes('SERYU')) {
+            if (rawUpper.includes('SERIKAT') || /\bSERYU\b/.test(rawUpper)) {
                 return 'PT. SERIKAT HANTAR EKSPEDISI (SERYU)';
             }
-            if (rawUpper.includes('ASIA PASIFIK') || rawUpper.includes('APL')) {
+            if (rawUpper.includes('ASIA PASIFIK') || /\bAPL\b/.test(rawUpper)) {
                 return 'PT. ASIA PASIFIK LOGISTIK (APL)';
             }
-            if (rawUpper.includes('KENCANA') || rawUpper.includes('KLS')) {
+            if (rawUpper.includes('KENCANA') || /\bKLS\b/.test(rawUpper)) {
                 return 'PT. KENCANA LOGISTIK SAMUDERA (KLS)';
             }
-            if (rawUpper.includes('MEDIA TRANS') || rawUpper.includes('MTI')) {
+            if (rawUpper.includes('MEDIA TRANS') || /\bMTI\b/.test(rawUpper)) {
                 return 'PT. MEDIA TRANS INDO (MTI)';
             }
-            if (rawUpper.includes('CHIJUN')) {
+            if (rawUpper.includes('CHIJUN') || rawUpper.includes('CHIUN') || rawUpper.includes('SMART FREIGHT')) {
                 return 'PT CHIJUN SMART FREIGHT (CHIJUN)';
             }
-            if (rawUpper.includes('SOLUSI DUNIA') || rawUpper.includes('SDE') || rawUpper.includes('(SDE)')) {
+            if (rawUpper.includes('SOLUSI DUNIA') || /\bSDE\b/.test(rawUpper)) {
                 return 'PT. SOLUSI DUNIA EXPEDISI (SDE)';
             }
-            if (rawUpper.includes('SOLUSI TRANSPORTASI') || rawUpper === 'SOLUSI' || rawUpper.includes('(SOLUSI)')) {
+            if (rawUpper.includes('SOLUSI TRANSPORTASI') || /\bPT\.?\s*SOLUSI\b/.test(rawUpper) || rawUpper === 'SOLUSI' || /\(SOLUSI\)/.test(rawUpper)) {
                 return 'PT. SOLUSI TRANSPORTASI SEMESTA (SOLUSI)';
             }
-            if (rawUpper.includes('JET TRANSPORT') || rawUpper.includes('JTS')) {
+            if (rawUpper.includes('JET TRANSPORT') || /\bJTS\b/.test(rawUpper)) {
                 return 'PT. JET TRANSPORT SERVICES (JTS)';
             }
             if (rawUpper.includes('ANUGERAH') || /\bAB\b/.test(rawUpper) || rawUpper.includes('(AB)')) {
                 return 'PT ANUGERAH BERSATU (AB)';
             }
-            if (rawUpper.includes('REYA')) {
+            if (/\bREYA\b/.test(rawUpper) || rawUpper.includes('REYA BAHAGIA')) {
                 return 'PT. REYA BAHAGIA ABADI (REYA)';
             }
-            if (rawUpper.includes('PESONA') || rawUpper.includes('PAL') || rawUpper.includes('(PAL)')) {
+            if (rawUpper.includes('PESONA') || /\bPAL\b/.test(rawUpper) || rawUpper.includes('(PAL)')) {
                 return 'PT. PESONA ABADI LOGISTIK (PAL)';
             }
-            if (rawUpper === 'LNP' || rawUpper.includes('LNP')) {
+            if (/\bLNP\b/.test(rawUpper)) {
                 return 'LNP';
             }
             if (rawUpper.includes('FASTRANS')) {
@@ -3392,18 +3598,18 @@ const JNTFirebaseService = {
         if (match && match[1]) return match[1].trim();
 
         const u = v.toUpperCase();
-        if (u.includes('SERIKAT') || u.includes('SERYU')) return 'SERYU';
-        if (u.includes('ASIA PASIFIK') || u.includes('APL')) return 'APL';
-        if (u.includes('KENCANA') || u.includes('KLS')) return 'KLS';
-        if (u.includes('JET TRANSPORT') || u.includes('JTS')) return 'JTS';
-        if (u.includes('CHIJUN')) return 'CHIJUN';
-        if (u.includes('PESONA') || u.includes('PAL')) return 'PAL';
+        if (u.includes('SERIKAT') || /\bSERYU\b/.test(u)) return 'SERYU';
+        if (u.includes('ASIA PASIFIK') || /\bAPL\b/.test(u)) return 'APL';
+        if (u.includes('KENCANA') || /\bKLS\b/.test(u)) return 'KLS';
+        if (u.includes('JET TRANSPORT') || /\bJTS\b/.test(u)) return 'JTS';
+        if (u.includes('CHIJUN') || u.includes('CHIUN') || u.includes('SMART FREIGHT')) return 'CHIJUN';
+        if (u.includes('PESONA') || /\bPAL\b/.test(u)) return 'PAL';
         if (u.includes('ANUGERAH') || /\bAB\b/.test(u)) return 'AB';
-        if (u.includes('SOLUSI TRANSPORTASI') || u === 'SOLUSI') return 'SOLUSI';
-        if (u.includes('REYA')) return 'REYA';
-        if (u.includes('SOLUSI DUNIA') || u.includes('SDE')) return 'SDE';
-        if (u.includes('MEDIA TRANS') || u.includes('MTI')) return 'MTI';
-        if (u === 'LNP' || u.includes('LNP')) return 'LNP';
+        if (u.includes('SOLUSI DUNIA') || /\bSDE\b/.test(u)) return 'SDE';
+        if (u.includes('SOLUSI TRANSPORTASI') || /\bPT\.?\s*SOLUSI\b/.test(u) || u === 'SOLUSI') return 'SOLUSI';
+        if (u.includes('MEDIA TRANS') || /\bMTI\b/.test(u)) return 'MTI';
+        if (/\bREYA\b/.test(u)) return 'REYA';
+        if (/\bLNP\b/.test(u)) return 'LNP';
         if (u.includes('FASTRANS')) return 'FASTRANS';
 
         // Jika custom vendor dari Excel
@@ -3685,7 +3891,8 @@ const JNTFirebaseService = {
             'PWO': 'PURWOKERTO', 'PWT': 'PURWOKERTO', 'MDN': 'MADIUN', 'KDR': 'KEDIRI',
             'MLG': 'MALANG', 'TGL': 'TEGAL', 'BAL': 'BALARAJA', 'DPS': 'BALI',
             'WRG': 'WARINGIN', 'SDP': 'SDP', 'JBR': 'JEMBER', 'MDR': 'MADURA',
-            'PRO': 'PROBOLINGGO', 'LMG': 'LAMONGAN', 'BTN': 'BANTEN', 'CIM': 'CIMAHI'
+            'PRO': 'PROBOLINGGO', 'LMG': 'LAMONGAN', 'BTN': 'BANTEN', 'CIM': 'CIMAHI',
+            'CLP': 'CILACAP', 'JKS': 'JKS', 'JRT': 'JRT'
         };
 
         const JNT_NAME_MAP = {
@@ -3701,7 +3908,7 @@ const JNTFirebaseService = {
             'MALANG': 'MLG', 'TEGAL': 'TGL', 'BALARAJA': 'BAL', 'BALI': 'DPS',
             'DENPASAR': 'DPS', 'WARINGIN': 'WRG', 'SDP': 'SDP', 'JEMBER': 'JBR',
             'MADURA': 'MDR', 'PROBOLINGGO': 'PRO', 'LAMONGAN': 'LMG', 'BANTEN': 'BTN',
-            'CIMAHI': 'CIM'
+            'CIMAHI': 'CIM', 'CILACAP': 'CLP', 'JKS': 'JKS', 'JRT': 'JRT'
         };
 
         const rawCombined = [
@@ -3712,10 +3919,13 @@ const JNTFirebaseService = {
         ].join(' ').toUpperCase();
 
         let fleetType = 'FUSO';
-        if (rawJenis.includes('CDD') || rawJenis.includes('ENGKEL') || rawJenis.includes('BOX') || rawJenis.includes('SMALL')) {
-            fleetType = 'CDD';
+        if (rawJenis.includes('G MAX') || rawJenis.includes('GMAX') || rawJenis.includes('GRAN MAX')) {
+            fleetType = 'G MAX';
         } else if (rawJenis.includes('KONTAINER') || rawJenis.includes('CONTAINER')) {
-            fleetType = 'KONTAINER';
+            // KONTAINER digabung ke FUSO (misal TKG KONTAINER -> TKG FUSO)
+            fleetType = 'FUSO';
+        } else if (rawJenis.includes('CDD') || rawJenis.includes('ENGKEL') || rawJenis.includes('BOX') || rawJenis.includes('SMALL')) {
+            fleetType = 'CDD';
         }
 
         let cityCode = '';
@@ -3779,8 +3989,8 @@ const JNTFirebaseService = {
         }
 
         let formattedTLC = `${cityCode} ${fleetType}`;
-        const existingTLC = String(item.tlc || '').toUpperCase().trim();
-        if (existingTLC.includes('CDD') || existingTLC.includes('FUSO') || existingTLC.includes('KONTAINER')) {
+        const existingTLC = String(item.tlc || '').toUpperCase().trim().replace(/\b(KONTAINER|CONTAINER)\b/g, 'FUSO');
+        if (existingTLC.includes('CDD') || existingTLC.includes('FUSO') || existingTLC.includes('G MAX')) {
             const cleanTlcWord = existingTLC.split(/[\s\-_]+/)[0];
             if (JNT_CITY_MAP[cleanTlcWord] || JNT_NAME_MAP[cleanTlcWord]) {
                 formattedTLC = existingTLC;
@@ -3790,14 +4000,497 @@ const JNTFirebaseService = {
         return { ruteName, formattedTLC, fleetType, cityCode };
     },
 
+    normalizeKontainerToFuso(val) {
+        if (!val) return '';
+        return String(val).replace(/\b(KONTAINER|CONTAINER)\b/gi, 'FUSO').replace(/\s+/g, ' ').trim();
+    },
+
     /**
-     * Resolusi Target SLA Resmi J&T Express berdasarkan Rute / TLC / Jenis Armada.
-     * Memperbaiki data trip dari Excel yang nilai TARGET SLA-nya #N/A atau terisi fallback generik 16 jam
-     * padahal rutenya jarak jauh (misal MEDAN 71j, PEKANBARU 54j, PALEMBANG 19.67j, YOGYAKARTA FUSO 20j).
+     * Konversi string durasi "HH:MM" (misal "5:30", "19:40", "142:00") menjadi jam desimal (misal 5.5, 19.6667, 142).
      */
-    getOfficialRouteTargetSLA(item) {
-        if (!item) return 16;
-        const rawCombined = [
+    parseDurationHHMMToHours(val) {
+        if (val === null || val === undefined || val === '') return NaN;
+        if (typeof val === 'number') return isNaN(val) ? NaN : val;
+        const s = String(val).trim();
+        if (!s) return NaN;
+        const hm = s.match(/^(\d{1,3}):(\d{1,2})(?::\d{1,2})?$/);
+        if (hm) {
+            const h = parseInt(hm[1], 10);
+            const m = parseInt(hm[2], 10);
+            if (!isNaN(h) && !isNaN(m) && m >= 0 && m < 60) {
+                return Number((h + m / 60).toFixed(4));
+            }
+        }
+        const num = parseFloat(s.replace(',', '.'));
+        return isNaN(num) ? NaN : num;
+    },
+
+    /**
+     * Konversi jam desimal (misal 5.5, 19.6667) menjadi string "H:MM" (misal "5:30", "19:40").
+     */
+    formatHoursToHHMM(hours) {
+        const hVal = parseFloat(hours);
+        if (isNaN(hVal) || hVal < 0) return '0:00';
+        const totalMin = Math.round(hVal * 60);
+        const h = Math.floor(totalMin / 60);
+        const m = totalMin % 60;
+        return `${h}:${String(m).padStart(2, '0')}`;
+    },
+
+    /**
+     * Katalog Default Estimasi Waktu Sampai Resmi J&T Express (95 Rute Standar Operasional).
+     * Setiap entri: { tlc, code, outbound, return, roundtrip, spareMinutes }
+     */
+    getDefaultRouteSLACatalog() {
+        const rows = [
+            ['BANDUNG', 'BDO CDD', '5:30', '5:30', '11:00'],
+            ['BANDUNG', 'BDO FUSO', '5:30', '5:30', '11:00'],
+            ['LAMPUNG', 'TKG FUSO', '13:30', '13:30', '27:00'],
+            ['LAMPUNG', 'TKG CDD', '11:00', '11:00', '22:00'],
+            ['SEMARANG', 'SRG CDD', '12:30', '12:30', '25:00'],
+            ['SEMARANG', 'SRG FUSO', '14:00', '14:00', '28:00'],
+            ['PALEMBANG', 'PLM CDD', '19:40', '19:40', '39:20'],
+            ['PALEMBANG', 'PLM FUSO', '19:40', '19:40', '39:20'],
+            ['SOLO', 'SOC CDD', '15:30', '15:30', '31:00'],
+            ['SOLO', 'SOC FUSO', '15:30', '15:30', '31:00'],
+            ['YOGYAKARTA', 'JOG CDD', '16:00', '16:00', '32:00'],
+            ['YOGYAKARTA', 'JOG FUSO', '20:00', '20:00', '40:00'],
+            ['PRABUMULIH', 'PMH CDD', '21:00', '21:00', '42:00'],
+            ['PRABUMULIH', 'PMH FUSO', '21:00', '21:00', '42:00'],
+            ['SURABAYA', 'SUB CDD', '19:00', '19:00', '38:00'],
+            ['SURABAYA', 'SUB FUSO', '19:00', '19:00', '38:00'],
+            ['BENGKULU', 'BKS CDD', '44:00', '44:00', '88:00'],
+            ['BENGKULU', 'BKS FUSO', '44:00', '44:00', '88:00'],
+            ['JAMBI', 'DJB CDD', '21:00', '21:00', '42:00'],
+            ['JAMBI', 'DJB FUSO', '33:00', '33:00', '66:00'],
+            ['LUBUKLINGGAU', 'LLG CDD', '23:00', '23:00', '46:00'],
+            ['LUBUKLINGGAU', 'LLG FUSO', '23:00', '23:00', '46:00'],
+            ['PEKANBARU', 'PKU CDD', '54:00', '54:00', '108:00'],
+            ['PEKANBARU', 'PKU FUSO', '54:00', '54:00', '108:00'],
+            ['PADANG', 'PDG CDD', '49:00', '49:00', '98:00'],
+            ['PADANG', 'PDG FUSO', '49:00', '49:00', '98:00'],
+            ['RANTAUPRAPAT', 'RPT CDD', '48:00', '48:00', '96:00'],
+            ['RANTAUPRAPAT', 'RPT FUSO', '50:00', '50:00', '100:00'],
+            ['MEDAN', 'MES CDD', '71:00', '71:00', '142:00'],
+            ['MEDAN', 'MES FUSO', '71:00', '71:00', '142:00'],
+            ['ACEH', 'BTJ CDD', '62:00', '62:00', '124:00'],
+            ['ACEH', 'BTJ FUSO', '63:00', '63:00', '126:00'],
+            ['GRESIK', 'GSK CDD', '19:00', '19:00', '38:00'],
+            ['GRESIK', 'GSK FUSO', '19:00', '19:00', '38:00'],
+            ['TANGERANG', 'TGR CDD', '0:30', '0:30', '1:00'],
+            ['TANGERANG', 'TGR FUSO', '0:30', '0:30', '1:00'],
+            ['DEPOK', 'DPK CDD', '2:00', '2:00', '4:00'],
+            ['DEPOK', 'DPK FUSO', '2:00', '2:00', '4:00'],
+            ['BOGOR', 'BGR CDD', '2:00', '2:00', '4:00'],
+            ['BOGOR', 'BGR FUSO', '2:30', '2:30', '5:00'],
+            ['BEKASI', 'BKI FUSO', '2:00', '2:00', '4:00'],
+            ['BEKASI', 'BKI CDD', '2:00', '2:00', '4:00'],
+            ['CIKARANG', 'CKR CDD', '2:50', '2:50', '5:40'],
+            ['CIKARANG', 'CKR FUSO', '2:50', '2:50', '5:40'],
+            ['SERANG', 'SEG CDD', '1:30', '1:30', '3:00'],
+            ['SERANG', 'SEG FUSO', '1:30', '1:30', '3:00'],
+            ['JAT', 'JAT CDD', '1:30', '1:30', '3:00'],
+            ['JAT', 'JAT FUSO', '1:30', '1:30', '3:00'],
+            ['SUKABUMI', 'SMI CDD', '6:00', '6:00', '12:00'],
+            ['SUKABUMI', 'SMI FUSO', '6:00', '6:00', '12:00'],
+            ['TASIKMALAYA', 'TSK CDD', '10:00', '10:00', '20:00'],
+            ['TASIKMALAYA', 'TSK FUSO', '10:00', '10:00', '20:00'],
+            ['CIREBON', 'CRN CDD', '8:30', '8:30', '17:00'],
+            ['CIREBON', 'CRN FUSO', '8:30', '8:30', '17:00'],
+            ['CIKAMPEK', 'CKP CDD', '4:30', '4:30', '9:00'],
+            ['CIKAMPEK', 'CKP FUSO', '4:30', '4:30', '9:00'],
+            ['PATI', 'PTI CDD', '14:00', '14:00', '28:00'],
+            ['PATI', 'PTI FUSO', '14:00', '14:00', '28:00'],
+            ['PURWOKERTO', 'PWO CDD', '12:30', '12:30', '25:00'],
+            ['PURWOKERTO', 'PWO FUSO', '12:30', '12:30', '25:00'],
+            ['MADIUN', 'MDN CDD', '20:00', '20:00', '40:00'],
+            ['MADIUN', 'MDN FUSO', '20:00', '20:00', '40:00'],
+            ['KEDIRI', 'KDR CDD', '14:00', '14:00', '28:00'],
+            ['KEDIRI', 'KDR FUSO', '16:00', '16:00', '32:00'],
+            ['MALANG', 'MLG CDD', '21:00', '21:00', '42:00'],
+            ['MALANG', 'MLG FUSO', '21:00', '21:00', '42:00'],
+            ['TEGAL', 'TGL CDD', '9:00', '9:00', '18:00'],
+            ['TEGAL', 'TGL FUSO', '9:00', '9:00', '18:00'],
+            ['BALARAJA', 'BAL CDD', '1:30', '1:30', '3:00'],
+            ['DENPASAR', 'DPS CDD', '40:00', '40:00', '80:00'],
+            ['DENPASAR', 'DPS FUSO', '43:00', '43:00', '86:00'],
+            ['WARINGIN', 'WRG CDD', '1:00', '1:00', '2:00'],
+            ['WARINGIN', 'WRG FUSO', '1:30', '1:30', '3:00'],
+            ['WARINGIN', 'WRG G MAX', '0:30', '0:30', '1:00'],
+            ['SDP', 'SDP CDD', '1:30', '1:30', '3:00'],
+            ['SDP', 'SDP FUSO', '1:30', '1:30', '3:00'],
+            ['JKS', 'JKS FUSO', '1:30', '1:30', '3:00'],
+            ['JRT', 'JRT CDD', '1:30', '1:30', '3:00'],
+            ['JRT', 'JRT FUSO', '1:30', '1:30', '3:00'],
+            ['JEMBER', 'JBR CDD', '29:00', '29:00', '58:00'],
+            ['JEMBER', 'JBR FUSO', '29:00', '29:00', '58:00'],
+            ['MADURA', 'MDR CDD', '20:00', '20:00', '40:00'],
+            ['MADURA', 'MDR FUSO', '20:00', '20:00', '40:00'],
+            ['PROBOLINGGO', 'PRO CDD', '22:00', '22:00', '44:00'],
+            ['LAMONGAN', 'LMG CDD', '19:30', '19:30', '39:00'],
+            ['BANTEN', 'BTN FUSO', '3:00', '3:00', '6:00'],
+            ['BANTEN', 'BTN CDD', '2:30', '2:30', '5:00'],
+            ['CIMAHI', 'CIM CDD', '4:30', '4:30', '9:00'],
+            ['CIMAHI', 'CIM FUSO', '5:30', '5:30', '11:00'],
+            ['CILACAP', 'CLP CDD', '14:30', '14:30', '29:00'],
+            ['CILACAP', 'CLP FUSO', '14:30', '14:30', '29:00']
+        ];
+        return rows.map(([tlc, code, outStr, retStr, rtStr]) => ({
+            tlc,
+            code,
+            outbound: outStr,
+            return: retStr,
+            roundtrip: rtStr,
+            spareMinutes: 0,
+            isDefault: true
+        }));
+    },
+
+    _ROUTE_SLA_STORAGE_KEY: 'jnt_route_sla_overrides_v1',
+
+    getRouteSLAOverridesMap() {
+        const map = {};
+        // 1. Baca dari localStorage overrides (0ms instant load di semua halaman)
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const raw = localStorage.getItem(this._ROUTE_SLA_STORAGE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object') {
+                        Object.entries(parsed).forEach(([rawKey, val]) => {
+                            if (!val || typeof val !== 'object') return;
+                            const normCode = this.normalizeKontainerToFuso(String(val.code || rawKey || '').toUpperCase().trim());
+                            if (!normCode) return;
+                            map[normCode] = { ...val, code: normCode };
+                        });
+                    }
+                }
+            }
+        } catch (_) { }
+
+        // 2. Gabungkan dengan dokumen kustom di master_trips (SSOT Firestore) — bandingkan updatedAt agar data terbaru selalu menang
+        try {
+            const masterTrips = this.getLocalStore('master_trips') || [];
+            masterTrips.forEach(doc => {
+                if (!doc || !doc._isCustomSlaConfig) return;
+                const code = this.normalizeKontainerToFuso(String(doc.code || doc.id || '').toUpperCase().trim());
+                if (!code) return;
+                const existingLocal = map[code];
+                const localTs = existingLocal && existingLocal.updatedAt ? Date.parse(existingLocal.updatedAt) : 0;
+                const docTs = doc.updatedAt ? Date.parse(doc.updatedAt) : 0;
+                if (existingLocal && localTs > docTs && docTs > 0) {
+                    return; // Pertahankan nilai localStorage yang lebih baru
+                }
+                map[code] = {
+                    tlc: String(doc.tlc || doc.rute || code.split(' ')[0] || '').toUpperCase().trim(),
+                    code,
+                    outbound: doc.outboundHHMM || this.formatHoursToHHMM(doc.targetSLAOutboundHours),
+                    return: doc.returnHHMM || this.formatHoursToHHMM(doc.targetSLAReturnHours ?? doc.targetSLAOutboundHours),
+                    roundtrip: doc.roundtripHHMM || this.formatHoursToHHMM(doc.targetSLARoundtripHours ?? ((doc.targetSLAOutboundHours || 0) * 2)),
+                    spareMinutes: Number(doc.spareMinutes) || 0,
+                    isCustom: true,
+                    updatedAt: doc.updatedAt || ''
+                };
+            });
+        } catch (_) { }
+
+        return map;
+    },
+
+    _ROUTE_SLA_SYNC_TS_KEY: 'jnt_route_sla_synced_at_v1',
+
+    /**
+     * ⚡ KUOTA OPTIMIZATION: Sinkronisasi ringan 1x .get() khusus rute kustom (0 onSnapshot listener!)
+     * dengan cache TTL 15 menit di localStorage agar lintas perangkat tetap sinkron tanpa membebani kuota Firestore.
+     */
+    async syncRouteSLAOverridesFromCloud(force = false) {
+        if (!window.db) return false;
+        const TTL_MS = 15 * 60 * 1000; // 15 menit
+        try {
+            if (!force && typeof localStorage !== 'undefined') {
+                const lastSync = Number(localStorage.getItem(this._ROUTE_SLA_SYNC_TS_KEY) || '0');
+                if (lastSync > 0 && (Date.now() - lastSync) < TTL_MS) {
+                    return false;
+                }
+            }
+        } catch (_) { }
+
+        try {
+            const snap = await window.db.collection('master_trips').where('_isCustomSlaConfig', '==', true).get();
+            const mergedOverrides = this.getRouteSLAOverridesMap();
+            let changed = false;
+            const cloudDocs = [];
+            snap.forEach(d => {
+                const doc = { id: d.id, ...d.data() };
+                cloudDocs.push(doc);
+                const code = this.normalizeKontainerToFuso(String(doc.code || doc.id || '').toUpperCase().trim());
+                if (!code) return;
+                const existing = mergedOverrides[code];
+                const localTs = existing && existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+                const docTs = doc.updatedAt ? Date.parse(doc.updatedAt) : 0;
+                if (existing && localTs > docTs && docTs > 0) return;
+
+                const nextVal = {
+                    tlc: String(doc.tlc || doc.rute || code.split(' ')[0] || '').toUpperCase().trim(),
+                    code,
+                    outbound: doc.outboundHHMM || this.formatHoursToHHMM(doc.targetSLAOutboundHours),
+                    return: doc.returnHHMM || this.formatHoursToHHMM(doc.targetSLAReturnHours ?? doc.targetSLAOutboundHours),
+                    roundtrip: doc.roundtripHHMM || this.formatHoursToHHMM(doc.targetSLARoundtripHours ?? ((doc.targetSLAOutboundHours || 0) * 2)),
+                    spareMinutes: Number(doc.spareMinutes) || 0,
+                    isCustom: true,
+                    updatedAt: doc.updatedAt || ''
+                };
+                if (JSON.stringify(existing || {}) !== JSON.stringify(nextVal)) {
+                    mergedOverrides[code] = nextVal;
+                    changed = true;
+                }
+            });
+
+            if (changed) {
+                this._persistRouteSLAOverridesMap(mergedOverrides);
+            }
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem(this._ROUTE_SLA_SYNC_TS_KEY, String(Date.now()));
+                }
+            } catch (_) { }
+
+            if (changed && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('jnt_route_sla_updated', { detail: { fromCloudSync: true, count: cloudDocs.length } }));
+                window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { collection: 'master_trips' } }));
+            }
+            return changed;
+        } catch (err) {
+            console.debug('[ROUTE SLA SYNC] Notice:', err.message);
+            return false;
+        }
+    },
+
+    _persistRouteSLAOverridesMap(overridesMap) {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(this._ROUTE_SLA_STORAGE_KEY, JSON.stringify(overridesMap || {}));
+                localStorage.setItem(this._ROUTE_SLA_SYNC_TS_KEY, String(Date.now()));
+            }
+        } catch (_) { }
+    },
+
+    /**
+     * Mengembalikan daftar lengkap rute SLA (Default + Override/Spare Waktu tersimpan + Rute Kustom Baru)
+     */
+    getEffectiveRouteSLACatalog() {
+        const defaults = this.getDefaultRouteSLACatalog();
+        const overrides = this.getRouteSLAOverridesMap();
+        const seen = new Set();
+        const result = [];
+
+        defaults.forEach(def => {
+            const k = def.code.toUpperCase();
+            seen.add(k);
+            const ov = overrides[k];
+            if (ov) {
+                result.push({
+                    ...def,
+                    tlc: ov.tlc || def.tlc,
+                    outbound: ov.outbound || def.outbound,
+                    return: ov.return || def.return,
+                    roundtrip: ov.roundtrip || def.roundtrip,
+                    spareMinutes: Number(ov.spareMinutes) || 0,
+                    isCustom: true,
+                    defaultOutbound: def.outbound,
+                    defaultReturn: def.return,
+                    defaultRoundtrip: def.roundtrip
+                });
+            } else {
+                result.push({
+                    ...def,
+                    isCustom: false,
+                    defaultOutbound: def.outbound,
+                    defaultReturn: def.return,
+                    defaultRoundtrip: def.roundtrip
+                });
+            }
+        });
+
+        // Tambahkan rute kustom baru yang dibuat user di Pengaturan
+        Object.values(overrides).forEach(ov => {
+            if (!ov || !ov.code) return;
+            const k = String(ov.code).toUpperCase().trim();
+            if (seen.has(k)) return;
+            seen.add(k);
+            result.push({
+                tlc: String(ov.tlc || k.split(' ')[0]).toUpperCase(),
+                code: k,
+                outbound: ov.outbound || '16:00',
+                return: ov.return || ov.outbound || '16:00',
+                roundtrip: ov.roundtrip || '32:00',
+                spareMinutes: Number(ov.spareMinutes) || 0,
+                isDefault: false,
+                isCustom: true,
+                defaultOutbound: ov.outbound || '16:00',
+                defaultReturn: ov.return || ov.outbound || '16:00',
+                defaultRoundtrip: ov.roundtrip || '32:00'
+            });
+        });
+
+        return result;
+    },
+
+    _buildMasterTripDocFromRouteSetting(routeObj) {
+        const code = this.normalizeKontainerToFuso(String(routeObj.code || '').toUpperCase().trim());
+        const tlc = String(routeObj.tlc || code.split(' ')[0] || '').toUpperCase().trim();
+        const outH = this.parseDurationHHMMToHours(routeObj.outbound);
+        const retH = this.parseDurationHHMMToHours(routeObj.return);
+        const rtH = this.parseDurationHHMMToHours(routeObj.roundtrip);
+        const spareMin = 0;
+
+        const baseOut = !isNaN(outH) && outH > 0 ? outH : 16;
+        const baseRet = !isNaN(retH) && retH > 0 ? retH : baseOut;
+        const baseRt = !isNaN(rtH) && rtH > 0 ? rtH : Number((baseOut + baseRet).toFixed(4));
+        const fleet = code.includes('G MAX') ? 'G MAX' : (code.includes('CDD') ? 'CDD' : 'FUSO');
+
+        return {
+            id: code,
+            code,
+            trip: code,
+            tlc,
+            rute: tlc,
+            layanan: fleet,
+            outboundHHMM: this.formatHoursToHHMM(baseOut),
+            returnHHMM: this.formatHoursToHHMM(baseRet),
+            roundtripHHMM: this.formatHoursToHHMM(baseRt),
+            spareMinutes: spareMin,
+            targetSLAOutboundHours: baseOut,
+            targetSLAReturnHours: baseRet,
+            targetSLARoundtripHours: baseRt,
+            effectiveOutboundHours: Number((baseOut + spareMin / 60).toFixed(4)),
+            effectiveReturnHours: Number((baseRet + spareMin / 60).toFixed(4)),
+            effectiveRoundtripHours: Number((baseRt + (spareMin * 2) / 60).toFixed(4)),
+            status: 'ACTIVE',
+            _isCustomSlaConfig: true,
+            updatedAt: new Date().toISOString()
+        };
+    },
+
+    async saveRouteSLABatch(routeList = []) {
+        if (!Array.isArray(routeList) || routeList.length === 0) return { savedCount: 0 };
+        const activeRole = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_user_role') : '') || '';
+        const normRole = this.normalizeRole ? this.normalizeRole(activeRole) : activeRole.toUpperCase();
+        const allowedRoles = new Set(['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR']);
+        if (!allowedRoles.has(normRole)) {
+            throw new Error('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT yang dapat mengubah pengaturan estimasi SLA rute.');
+        }
+
+        const overrides = this.getRouteSLAOverridesMap();
+        const batchOps = [];
+        const savedDocs = [];
+
+        routeList.forEach(r => {
+            if (!r || !r.code) return;
+            const doc = this._buildMasterTripDocFromRouteSetting(r);
+            savedDocs.push(doc);
+            overrides[doc.code] = {
+                tlc: doc.tlc,
+                code: doc.code,
+                outbound: doc.outboundHHMM,
+                return: doc.returnHHMM,
+                roundtrip: doc.roundtripHHMM,
+                spareMinutes: doc.spareMinutes,
+                isCustom: true,
+                updatedAt: doc.updatedAt
+            };
+            batchOps.push({ type: 'set', colName: 'master_trips', docId: doc.code, data: doc, merge: true });
+        });
+
+        this._persistRouteSLAOverridesMap(overrides);
+
+        if (window.db && batchOps.length > 0) {
+            const CHUNK = 150;
+            for (let i = 0; i < batchOps.length; i += CHUNK) {
+                await this.commitAtomicBatch(batchOps.slice(i, i + CHUNK), 25000);
+            }
+        } else {
+            // Offline/fallback cache update
+            const cur = this.getLocalStore('master_trips') || [];
+            const map = new Map(cur.map(x => [x.code || x.id, x]));
+            savedDocs.forEach(d => map.set(d.code, d));
+            this.saveLocalStore('master_trips', Array.from(map.values()));
+        }
+
+        savedDocs.forEach(doc => {
+            this.saveMasterDataToHosting('master_trips', doc.code, doc, false).catch(() => { });
+        });
+
+        await this.logAuditEvent({
+            waktu: this.formatStandardDateTime(),
+            operator: (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || 'Admin',
+            shiftId: this.getActiveShiftId(),
+            modul: 'Pengaturan SLA Rute',
+            kodeTugas: savedDocs.length === 1 ? savedDocs[0].code : `${savedDocs.length} Rute`,
+            aktivitas: `Memperbarui estimasi sampai & spare waktu untuk ${savedDocs.length} rute (${savedDocs.slice(0, 4).map(d => d.code).join(', ')}${savedDocs.length > 4 ? ', ...' : ''})`
+        }).catch(() => { });
+
+        this.notifyDataMutated({ colName: 'master_trips', docId: savedDocs[0]?.code || 'batch', action: 'update', confirmed: true });
+        try {
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('jnt_route_sla_updated', { detail: { savedCount: savedDocs.length, codes: savedDocs.map(d => d.code) } }));
+            }
+        } catch (_) { }
+        return { savedCount: savedDocs.length };
+    },
+
+    async saveRouteSLASetting(routeObj) {
+        return this.saveRouteSLABatch([routeObj]);
+    },
+
+    async resetRouteSLAToDefault(codeOrNull = null) {
+        const activeRole = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_user_role') : '') || '';
+        const normRole = this.normalizeRole ? this.normalizeRole(activeRole) : activeRole.toUpperCase();
+        const allowedRoles = new Set(['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR']);
+        if (!allowedRoles.has(normRole)) {
+            throw new Error('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT yang dapat mereset pengaturan SLA rute.');
+        }
+
+        const overrides = this.getRouteSLAOverridesMap();
+        const keysToReset = codeOrNull
+            ? [this.normalizeKontainerToFuso(String(codeOrNull).toUpperCase().trim())]
+            : Object.keys(overrides);
+
+        const batchOps = [];
+        keysToReset.forEach(k => {
+            delete overrides[k];
+            batchOps.push({ type: 'delete', colName: 'master_trips', docId: k });
+        });
+
+        this._persistRouteSLAOverridesMap(overrides);
+        if (window.db && batchOps.length > 0) {
+            const CHUNK = 150;
+            for (let i = 0; i < batchOps.length; i += CHUNK) {
+                await this.commitAtomicBatch(batchOps.slice(i, i + CHUNK), 25000).catch(() => { });
+            }
+        }
+
+        // Bersihkan juga cache localStore master_trips untuk kode yang direset
+        const cur = this.getLocalStore('master_trips') || [];
+        const resetSet = new Set(keysToReset);
+        this.saveLocalStore('master_trips', cur.filter(x => !resetSet.has(String(x.code || x.id || '').toUpperCase().trim())));
+
+        this.notifyDataMutated({ colName: 'master_trips', docId: codeOrNull || 'RESET_ALL', action: 'delete', confirmed: true });
+        try {
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('jnt_route_sla_updated', { detail: { reset: true, keys: keysToReset } }));
+            }
+        } catch (_) { }
+        return true;
+    },
+
+    /**
+     * Cocokkan entri katalog rute (termasuk override & spare waktu dari menu Pengaturan) berdasarkan item trip.
+     */
+    matchRouteSLAConfig(item) {
+        if (!item) return null;
+        const catalog = this.getEffectiveRouteSLACatalog();
+        const rawCombined = this.normalizeKontainerToFuso([
             item.trip || '',
             item.tlc || '',
             item.namaRute || '',
@@ -3805,66 +4498,64 @@ const JNTFirebaseService = {
             item.layanan || '',
             item.jenisMobil || '',
             item.jenisArmada || ''
-        ].join(' ').toUpperCase();
+        ].join(' ').toUpperCase().trim());
+        if (!rawCombined) return null;
 
-        const isCDD = rawCombined.includes('CDD') || rawCombined.includes('ENGKEL') || rawCombined.includes('BOX') || rawCombined.includes('SMALL');
-        const isKontainer = rawCombined.includes('KONTAINER') || rawCombined.includes('CONTAINER');
-
-        const ROUTE_SLA_TABLE = [
-            { keys: ['MES', 'MEDAN'], fuso: 71.0, cdd: 71.0, kontainer: 71.0 },
-            { keys: ['BTJ', 'ACEH'], fuso: 63.0, cdd: 62.0, kontainer: 63.0 },
-            { keys: ['PKU', 'PEKANBARU'], fuso: 54.0, cdd: 54.0, kontainer: 54.0 },
-            { keys: ['RPT', 'RANTAUPRAPAT'], fuso: 50.0, cdd: 48.0, kontainer: 50.0 },
-            { keys: ['PDG', 'PADANG'], fuso: 49.0, cdd: 49.0, kontainer: 49.0 },
-            { keys: ['BKS', 'BENGKULU'], fuso: 44.0, cdd: 44.0, kontainer: 44.0 },
-            { keys: ['DPS', 'DENPASAR', 'BALI'], fuso: 43.0, cdd: 40.0, kontainer: 43.0 },
-            { keys: ['DJB', 'JAMBI'], fuso: 33.0, cdd: 21.0, kontainer: 33.0 },
-            { keys: ['JBR', 'JEMBER'], fuso: 29.0, cdd: 29.0, kontainer: 29.0 },
-            { keys: ['SUB', 'SURABAYA'], fuso: 23.0, cdd: 19.0, kontainer: 20.0 },
-            { keys: ['LLG', 'LUBUKLINGGAU'], fuso: 23.0, cdd: 23.0, kontainer: 23.0 },
-            { keys: ['PRO', 'PROBOLINGGO'], fuso: 22.0, cdd: 22.0, kontainer: 22.0 },
-            { keys: ['PMH', 'PRABUMULIH'], fuso: 21.0, cdd: 21.0, kontainer: 21.0 },
-            { keys: ['MLG', 'MALANG'], fuso: 21.0, cdd: 21.0, kontainer: 21.0 },
-            { keys: ['JOG', 'YOGYAKARTA', 'YOGYA', 'JOGJA'], fuso: 20.0, cdd: 16.0, kontainer: 20.0 },
-            { keys: ['MDN', 'MADIUN'], fuso: 20.0, cdd: 20.0, kontainer: 20.0 },
-            { keys: ['MDR', 'MADURA'], fuso: 20.0, cdd: 20.0, kontainer: 20.0 },
-            { keys: ['PLM', 'PALEMBANG'], fuso: 19.67, cdd: 19.67, kontainer: 19.75 },
-            { keys: ['LMG', 'LAMONGAN'], fuso: 19.5, cdd: 19.5, kontainer: 19.5 },
-            { keys: ['GSK', 'GRESIK'], fuso: 19.0, cdd: 19.0, kontainer: 19.0 },
-            { keys: ['KDR', 'KEDIRI'], fuso: 16.0, cdd: 14.0, kontainer: 16.0 },
-            { keys: ['SOC', 'SOLO', 'SURAKARTA'], fuso: 15.5, cdd: 15.5, kontainer: 15.5 },
-            { keys: ['PTI', 'PATI'], fuso: 14.0, cdd: 14.0, kontainer: 14.0 },
-            { keys: ['SRG', 'SEMARANG'], fuso: 14.0, cdd: 12.5, kontainer: 14.0 },
-            { keys: ['TKG', 'LAMPUNG'], fuso: 13.5, cdd: 11.0, kontainer: 13.0 },
-            { keys: ['PWO', 'PWT', 'PURWOKERTO'], fuso: 12.5, cdd: 12.5, kontainer: 12.5 },
-            { keys: ['TSK', 'TSM', 'TASIKMALAYA', 'TASIK'], fuso: 10.0, cdd: 10.0, kontainer: 10.0 },
-            { keys: ['TGL', 'TEGAL'], fuso: 9.0, cdd: 9.0, kontainer: 9.0 },
-            { keys: ['CRN', 'CBN', 'CIREBON'], fuso: 8.5, cdd: 8.5, kontainer: 8.5 },
-            { keys: ['SMI', 'SUKABUMI'], fuso: 6.0, cdd: 6.0, kontainer: 6.0 },
-            { keys: ['BDO', 'BDG', 'BANDUNG'], fuso: 5.5, cdd: 5.5, kontainer: 5.5 },
-            { keys: ['CIM', 'CIMAHI'], fuso: 5.5, cdd: 4.5, kontainer: 5.5 },
-            { keys: ['CKP', 'CIKAMPEK'], fuso: 4.5, cdd: 4.5, kontainer: 4.5 },
-            { keys: ['BTN', 'BANTEN'], fuso: 3.0, cdd: 2.5, kontainer: 3.0 },
-            { keys: ['CKR', 'CIKARANG'], fuso: 2.83, cdd: 2.83, kontainer: 2.83 },
-            { keys: ['BGR', 'BOGOR'], fuso: 2.5, cdd: 2.0, kontainer: 2.5 },
-            { keys: ['DPK', 'DEPOK'], fuso: 2.0, cdd: 2.0, kontainer: 2.0 },
-            { keys: ['BKI', 'BEKASI'], fuso: 2.0, cdd: 2.0, kontainer: 2.0 },
-            { keys: ['SEG', 'SERANG'], fuso: 1.5, cdd: 1.5, kontainer: 1.5 },
-            { keys: ['BAL', 'BALARAJA'], fuso: 1.5, cdd: 1.5, kontainer: 1.5 },
-            { keys: ['SDP'], fuso: 1.5, cdd: 1.5, kontainer: 1.5 },
-            { keys: ['JAT', 'JRT'], fuso: 1.5, cdd: 1.5, kontainer: 1.5 },
-            { keys: ['WRG', 'WARINGIN'], fuso: 1.25, cdd: 1.0, kontainer: 1.25 },
-            { keys: ['TGR', 'TANGERANG'], fuso: 0.5, cdd: 0.5, kontainer: 0.5 }
-        ];
-
-        const tokens = rawCombined.split(/[\s\-_\/(),.]+/);
-        for (const entry of ROUTE_SLA_TABLE) {
-            const matched = entry.keys.some(k => tokens.includes(k) || (k.length > 3 && rawCombined.includes(k)));
-            if (matched) {
-                if (isKontainer) return entry.kontainer;
-                if (isCDD) return entry.cdd;
-                return entry.fuso;
+        // 1. Exact code match (misal "BDO CDD", "TKG FUSO", "WRG G MAX")
+        for (const entry of catalog) {
+            if (rawCombined === entry.code || new RegExp(`\\b${entry.code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(rawCombined)) {
+                return entry;
             }
+        }
+
+        // 2. Match berdasarkan kota/kode + jenis armada (KONTAINER otomatis masuk ke FUSO)
+        const isGMax = rawCombined.includes('G MAX') || rawCombined.includes('GMAX') || rawCombined.includes('GRAN MAX');
+        const isCDD = rawCombined.includes('CDD') || rawCombined.includes('ENGKEL') || rawCombined.includes('BOX') || rawCombined.includes('SMALL');
+        const desiredFleet = isGMax ? 'G MAX' : (isCDD ? 'CDD' : 'FUSO');
+
+        const tokens = rawCombined.split(/[\s\-_\/(),.]+/).filter(Boolean);
+        const cityAliases = {
+            'BDG': 'BDO', 'YOGYA': 'JOG', 'JOGJA': 'JOG', 'SURAKARTA': 'SOC',
+            'TASIK': 'TSK', 'TSM': 'TSK', 'CBN': 'CRN', 'PWT': 'PWO', 'BALI': 'DPS'
+        };
+        const normalizedTokens = new Set(tokens.map(t => cityAliases[t] || t));
+
+        const cityMatches = catalog.filter(entry => {
+            const codePrefix = entry.code.split(' ')[0];
+            const tlcUpper = entry.tlc.toUpperCase();
+            return normalizedTokens.has(codePrefix) ||
+                normalizedTokens.has(tlcUpper) ||
+                (tlcUpper.length > 3 && rawCombined.includes(tlcUpper));
+        });
+
+        if (cityMatches.length > 0) {
+            const exactFleet = cityMatches.find(e => e.code.endsWith(' ' + desiredFleet));
+            if (exactFleet) return exactFleet;
+            const fallbackFuso = cityMatches.find(e => e.code.endsWith(' FUSO'));
+            return fallbackFuso || cityMatches[0];
+        }
+
+        return null;
+    },
+
+    /**
+     * Resolusi Target SLA Resmi J&T Express (+ Spare Waktu dari Menu Pengaturan) berdasarkan Rute / TLC / Jenis Armada.
+     * mode: 'outbound' | 'return' | 'roundtrip'
+     */
+    getOfficialRouteTargetSLA(item, mode = 'outbound') {
+        if (!item) return 16;
+        const matched = this.matchRouteSLAConfig(item);
+        if (matched) {
+            if (mode === 'return') {
+                const base = this.parseDurationHHMMToHours(matched.return);
+                return Number(((!isNaN(base) && base > 0) ? base : 16).toFixed(4));
+            }
+            if (mode === 'roundtrip') {
+                const base = this.parseDurationHHMMToHours(matched.roundtrip);
+                return Number(((!isNaN(base) && base > 0) ? base : 32).toFixed(4));
+            }
+            const base = this.parseDurationHHMMToHours(matched.outbound);
+            return Number(((!isNaN(base) && base > 0) ? base : 16).toFixed(4));
         }
 
         const existingTarget = parseFloat(item.targetSLAHours || item.targetSLAOutboundHours);
@@ -3873,50 +4564,114 @@ const JNTFirebaseService = {
 
     resolveEffectiveTargetSLAHours(item) {
         if (!item) return 16;
-        const officialH = this.getOfficialRouteTargetSLA(item);
-        const savedH = parseFloat(item.targetSLAHours || item.targetSLAOutboundHours);
-        if (isNaN(savedH) || savedH <= 0 || (savedH === 16 && officialH !== 16)) {
-            return officialH;
+        const matched = this.matchRouteSLAConfig(item);
+        // Single Source of Truth: setiap rute yang ada di tabel Pengaturan Estimasi SLA (+ Spare Waktu)
+        // SELALU mengikuti pengaturan terbaru (baik custom maupun default resmi), bukan nilai lama/desimal Excel.
+        if (matched) {
+            return this.getOfficialRouteTargetSLA(item, 'outbound');
         }
-        return savedH;
+        const savedH = parseFloat(item.targetSLAHours || item.targetSLAOutboundHours);
+        if (!isNaN(savedH) && savedH > 0) {
+            return savedH;
+        }
+        return 16;
+    },
+
+    resolveEffectiveReturnSLAHours(item) {
+        if (!item) return 16;
+        const matched = this.matchRouteSLAConfig(item);
+        if (matched) {
+            return this.getOfficialRouteTargetSLA(item, 'return');
+        }
+        const savedH = parseFloat(item.targetSLABalikanHours || item.targetSLAReturnHours);
+        if (!isNaN(savedH) && savedH > 0) {
+            return savedH;
+        }
+        return 16;
+    },
+
+    resolveEffectiveRoundtripSLAHours(item) {
+        if (!item) return 32;
+        const matched = this.matchRouteSLAConfig(item);
+        if (matched) {
+            return this.getOfficialRouteTargetSLA(item, 'roundtrip');
+        }
+        const savedH = parseFloat(item.targetSLARoundtripHours || item.targetSLAPP);
+        if (!isNaN(savedH) && savedH > 0) {
+            return savedH;
+        }
+        return 32;
     },
 
     async lookupTripMaster(tripCode) {
-        const fallbackMap = {
-            "SEG FUSO": { trip: "SEG FUSO", rute: "JAKARTA - SERANG", tlc: "SERANG", layanan: "FUSO", wilayah: "BANTEN", targetSLAOutboundHours: 1.5, targetSLAReturnHours: 1.5, targetSLARoundtripHours: 3.0, status: "ACTIVE" },
-            "SEG CDD": { trip: "SEG CDD", rute: "JAKARTA - SERANG", tlc: "SERANG", layanan: "CDD", wilayah: "BANTEN", targetSLAOutboundHours: 1.5, targetSLAReturnHours: 1.5, targetSLARoundtripHours: 3.0, status: "ACTIVE" },
-            "TKG FUSO": { trip: "TKG FUSO", rute: "JAKARTA - LAMPUNG", tlc: "LAMPUNG", layanan: "FUSO", wilayah: "SUMATERA", targetSLAOutboundHours: 13.5, targetSLAReturnHours: 13.5, targetSLARoundtripHours: 27.0, status: "ACTIVE" },
-            "TKG CDD": { trip: "TKG CDD", rute: "JAKARTA - LAMPUNG", tlc: "LAMPUNG", layanan: "CDD", wilayah: "SUMATERA", targetSLAOutboundHours: 11.0, targetSLAReturnHours: 11.0, targetSLARoundtripHours: 22.0, status: "ACTIVE" },
-            "SRG FUSO": { trip: "SRG FUSO", rute: "JAKARTA - SEMARANG", tlc: "SEMARANG", layanan: "FUSO", wilayah: "JAWA", targetSLAOutboundHours: 14.0, targetSLAReturnHours: 14.0, targetSLARoundtripHours: 28.0, status: "ACTIVE" },
-            "SRG CDD": { trip: "SRG CDD", rute: "JAKARTA - SEMARANG", tlc: "SEMARANG", layanan: "CDD", wilayah: "JAWA", targetSLAOutboundHours: 12.5, targetSLAReturnHours: 12.5, targetSLARoundtripHours: 25.0, status: "ACTIVE" },
-            "BDO FUSO": { trip: "BDO FUSO", rute: "JAKARTA - BANDUNG", tlc: "BANDUNG", layanan: "FUSO", wilayah: "JAWA", targetSLAOutboundHours: 5.5, targetSLAReturnHours: 4.5, targetSLARoundtripHours: 11.0, status: "ACTIVE" },
-            "BDO CDD": { trip: "BDO CDD", rute: "JAKARTA - BANDUNG", tlc: "BANDUNG", layanan: "CDD", wilayah: "JAWA", targetSLAOutboundHours: 5.5, targetSLAReturnHours: 5.5, targetSLARoundtripHours: 11.0, status: "ACTIVE" },
-            "JOG CDD": { trip: "JOG CDD", rute: "JAKARTA - YOGYA", tlc: "JOG CDD", layanan: "ADD", wilayah: "JAWA", targetSLAOutboundHours: 16, targetSLAReturnHours: 16, targetSLARoundtripHours: 32, status: "ACTIVE" },
-            "BDG CDD": { trip: "BDG CDD", rute: "JAKARTA - BANDUNG", tlc: "BDG CDD", layanan: "REG", wilayah: "JAWA", targetSLAOutboundHours: 6, targetSLAReturnHours: 6, targetSLARoundtripHours: 12, status: "ACTIVE" },
-            "PLM FUSO": { trip: "PLM FUSO", rute: "JAKARTA - PALEMBANG", tlc: "PLM FUSO", layanan: "ADD", wilayah: "SUMATERA", targetSLAOutboundHours: 24, targetSLAReturnHours: 24, targetSLARoundtripHours: 48, status: "ACTIVE" },
-            "SUB FUSO": { trip: "SUB FUSO", rute: "JAKARTA - SURABAYA", tlc: "SUB FUSO", layanan: "ADD", wilayah: "JAWA", targetSLAOutboundHours: 20, targetSLAReturnHours: 20, targetSLARoundtripHours: 40, status: "ACTIVE" }
-        };
+        const cleanCode = this.normalizeKontainerToFuso(String(tripCode || '').toUpperCase().trim());
+        const localTrips = this.getLocalStore('master_trips') || [];
+        const foundLocal = localTrips.find(t => this.normalizeKontainerToFuso(String(t.code || t.id || '').toUpperCase().trim()) === cleanCode);
+        if (foundLocal) {
+            const outBase = parseFloat(foundLocal.targetSLAOutboundHours) || this.getOfficialRouteTargetSLA({ trip: cleanCode }, 'outbound');
+            const retBase = parseFloat(foundLocal.targetSLAReturnHours) || outBase;
+            const rtBase = parseFloat(foundLocal.targetSLARoundtripHours) || (outBase + retBase);
+            return {
+                ...foundLocal,
+                code: cleanCode,
+                trip: cleanCode,
+                spareMinutes: 0,
+                targetSLAOutboundHours: Number(outBase.toFixed(4)),
+                targetSLAReturnHours: Number(retBase.toFixed(4)),
+                targetSLARoundtripHours: Number(rtBase.toFixed(4))
+            };
+        }
 
-        const localTrips = this.getLocalStore('master_trips');
-        const foundLocal = localTrips.find(t => t.code === tripCode || t.id === tripCode);
-        if (foundLocal) return foundLocal;
-
-        const officialTargetH = this.getOfficialRouteTargetSLA({ trip: tripCode, tlc: tripCode, namaRute: tripCode });
-        return fallbackMap[tripCode] || {
-            trip: tripCode,
-            rute: "JAKARTA - " + tripCode,
-            tlc: tripCode,
-            layanan: String(tripCode || '').toUpperCase().includes('CDD') ? 'CDD' : 'FUSO',
-            wilayah: "JAWA",
-            targetSLAOutboundHours: officialTargetH,
-            targetSLAReturnHours: officialTargetH,
-            targetSLARoundtripHours: officialTargetH * 2,
-            status: "ACTIVE"
+        const matched = this.matchRouteSLAConfig({ trip: cleanCode, tlc: cleanCode, namaRute: cleanCode });
+        const officialOut = this.getOfficialRouteTargetSLA({ trip: cleanCode, tlc: cleanCode, namaRute: cleanCode }, 'outbound');
+        const officialRet = this.getOfficialRouteTargetSLA({ trip: cleanCode, tlc: cleanCode, namaRute: cleanCode }, 'return');
+        const officialRt = this.getOfficialRouteTargetSLA({ trip: cleanCode, tlc: cleanCode, namaRute: cleanCode }, 'roundtrip');
+        return {
+            trip: matched ? matched.code : cleanCode,
+            code: matched ? matched.code : cleanCode,
+            rute: matched ? `JAKARTA - ${matched.tlc}` : `JAKARTA - ${cleanCode}`,
+            tlc: matched ? matched.tlc : cleanCode,
+            layanan: cleanCode.includes('G MAX') ? 'G MAX' : (cleanCode.includes('CDD') ? 'CDD' : 'FUSO'),
+            wilayah: 'JAWA',
+            targetSLAOutboundHours: officialOut,
+            targetSLAReturnHours: officialRet,
+            targetSLARoundtripHours: officialRt,
+            spareMinutes: matched ? (Number(matched.spareMinutes) || 0) : 0,
+            status: 'ACTIVE'
         };
     },
 
     subscribeMasterTrips(callback) {
-        return this.createSub('master_trips', callback);
+        return this.createSub('master_trips', (list) => {
+            try {
+                const overrides = {};
+                (Array.isArray(list) ? list : []).forEach(doc => {
+                    if (!doc || !doc._isCustomSlaConfig) return;
+                    const code = this.normalizeKontainerToFuso(String(doc.code || doc.id || '').toUpperCase().trim());
+                    if (!code) return;
+                    overrides[code] = {
+                        tlc: String(doc.tlc || doc.rute || code.split(' ')[0] || '').toUpperCase().trim(),
+                        code,
+                        outbound: doc.outboundHHMM || this.formatHoursToHHMM(doc.targetSLAOutboundHours),
+                        return: doc.returnHHMM || this.formatHoursToHHMM(doc.targetSLAReturnHours ?? doc.targetSLAOutboundHours),
+                        roundtrip: doc.roundtripHHMM || this.formatHoursToHHMM(doc.targetSLARoundtripHours ?? ((doc.targetSLAOutboundHours || 0) * 2)),
+                        spareMinutes: Number(doc.spareMinutes) || 0,
+                        isCustom: true,
+                        updatedAt: doc.updatedAt || ''
+                    };
+                });
+                const prevRaw = (typeof localStorage !== 'undefined') ? (localStorage.getItem(this._ROUTE_SLA_STORAGE_KEY) || '{}') : '{}';
+                const nextRaw = JSON.stringify(overrides);
+                if (prevRaw !== nextRaw) {
+                    this._persistRouteSLAOverridesMap(overrides);
+                    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                        window.dispatchEvent(new CustomEvent('jnt_route_sla_updated', { detail: { overrides } }));
+                        window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { collection: 'master_trips' } }));
+                    }
+                }
+            } catch (_) { }
+            if (typeof callback === 'function') callback(list);
+        });
     },
 
     async saveMasterTrip(tripData) {
@@ -4026,14 +4781,17 @@ const JNTFirebaseService = {
             throw new Error(`⚠️ Kode Tugas "${tripData.kodeTugas}" sudah terdaftar di sistem! Silakan gunakan Kode Tugas unik.`);
         }
 
-        const masterInfo = await this.lookupTripMaster(tripData.trip || tripData.tlc);
+        const normalizedTrip = this.normalizeKontainerToFuso(tripData.trip || '');
+        const normalizedTlc = this.normalizeKontainerToFuso(tripData.tlc || '');
+        const masterInfo = await this.lookupTripMaster(normalizedTrip || normalizedTlc);
         const shiftId = this.getActiveShiftId();
 
         const fullTripData = {
             ...tripData,
+            trip: normalizedTrip || tripData.trip,
             namaRute: tripData.namaRute || masterInfo.rute,
-            tlc: tripData.tlc || masterInfo.tlc,
-            tripType: tripData.tripType || masterInfo.layanan,
+            tlc: normalizedTlc || masterInfo.tlc,
+            tripType: this.normalizeKontainerToFuso(tripData.tripType || '') || masterInfo.layanan,
             wilayah: masterInfo.wilayah,
             targetSLAOutboundHours: masterInfo.targetSLAOutboundHours,
             targetSLAReturnHours: masterInfo.targetSLAReturnHours,
@@ -4151,7 +4909,7 @@ const JNTFirebaseService = {
         const kode = String(row.kodeTugas).trim();
         this._unmarkTripAsDeleted(kode);
         const plat = String(row.platNomor || '-').trim();
-        const trip = String(row.trip || row.rute || row.namaRute || row.tlc || 'JKT - SUB').trim();
+        const trip = this.normalizeKontainerToFuso(String(row.trip || row.rute || row.namaRute || row.tlc || 'JKT - SUB').trim());
 
         // Normalisasi Vendor Resmi J&T
         const rawVendor = String(row.vendor || '').trim();
@@ -4202,6 +4960,23 @@ const JNTFirebaseService = {
         }
 
         const masterInfo = await this.lookupTripMaster(trip || row.tlc);
+        const resolvedJamBerangkat = jamBerangkat ? this.formatStandardDateTime(jamBerangkat) : (existing ? existing.jamBerangkat : this.formatStandardDateTime());
+        const hasExplicitExcelArrival = Boolean(jamSampai);
+        const resolvedJamSampaiRaw = hasExplicitExcelArrival ? this.formatStandardDateTime(jamSampai) : (existing ? existing.jamSampaiAktual : '');
+        const resolvedJamSampai = resolvedJamSampaiRaw
+            ? this.normalizeArrivalAgainstDeparture(resolvedJamBerangkat, resolvedJamSampaiRaw, targetSLA ? parseFloat(targetSLA) : masterInfo.targetSLAOutboundHours)
+            : '';
+        const resolvedTlc = (row.tlc && row.tlc !== '-')
+            ? this.normalizeKontainerToFuso(row.tlc)
+            : (/\b(CDD|FUSO|KONTAINER|CONTAINER)\b/i.test(trip) ? this.normalizeKontainerToFuso(trip) : (masterInfo.tlc || trip.substring(0, 3).toUpperCase()));
+        const resolvedNamaRute = (row.namaRute && row.namaRute !== '-') ? row.namaRute : (masterInfo.rute || trip);
+        const resolvedAlasan = (row.alasan !== undefined && row.alasan !== null && String(row.alasan).trim() !== '')
+            ? String(row.alasan).trim()
+            : (existing ? (existing.alasan || '') : '');
+        const finalDriver1 = (driver1 && driver1 !== '-') ? driver1 : (existing && existing.driver1 ? existing.driver1 : '-');
+        const finalDriverPhone = driverPhone || (existing ? (existing.driverPhone || '') : '');
+        const finalDriver2 = driver2 || (existing ? (existing.driver2 || '') : '');
+        const finalDriver2Phone = driver2Phone || (existing ? (existing.driver2Phone || '') : '');
 
         // 1. Data SSOT Incoming
         const tripData = {
@@ -4209,19 +4984,20 @@ const JNTFirebaseService = {
             kodeTugas: kode,
             platNomor: plat,
             trip: trip,
-            namaRute: masterInfo.rute || trip,
-            tlc: row.tlc || masterInfo.tlc || trip.substring(0, 3).toUpperCase(),
+            namaRute: resolvedNamaRute,
+            tlc: resolvedTlc,
             vendor: vendor,
-            driver1: driver1,
-            driverPhone: driverPhone,
-            driver2: driver2,
-            driver2Phone: driver2Phone,
-            jamBerangkat: jamBerangkat ? this.formatStandardDateTime(jamBerangkat) : (existing ? existing.jamBerangkat : this.formatStandardDateTime()),
+            driver1: finalDriver1,
+            driverPhone: finalDriverPhone,
+            driver2: finalDriver2,
+            driver2Phone: finalDriver2Phone,
+            jamBerangkat: resolvedJamBerangkat,
             targetSLAOutboundHours: targetSLA ? parseFloat(targetSLA) : masterInfo.targetSLAOutboundHours,
             targetSLARoundtripHours: masterInfo.targetSLARoundtripHours,
             totalAwb: (totalAwb !== null) ? totalAwb : (existing ? existing.totalAwb : null),
-            jamSampaiAktual: jamSampai ? this.formatStandardDateTime(jamSampai) : (existing ? existing.jamSampaiAktual : ''),
-            status: jamSampai ? 'COMPLETED' : (existing ? existing.status : 'ON PROGRESS'),
+            jamSampaiAktual: resolvedJamSampai,
+            alasan: resolvedAlasan,
+            status: resolvedJamSampai ? 'COMPLETED' : (existing ? existing.status : 'ON PROGRESS'),
             inputBy: inputBy,
             shiftId: shiftId,
             updatedAt: new Date().toISOString()
@@ -4272,22 +5048,43 @@ const JNTFirebaseService = {
                     lastFilledLokasi = sData.lokasi;
                     lastFilledTime = sData.jamUpdateAktual || lastFilledTime;
 
-                    const locUp = String(sData.lokasi).toUpperCase();
+                    const locUp = String(sData.lokasi).toUpperCase().trim();
                     const isOut = locUp.startsWith('OUT') || locUp.includes('OUT JKT') || locUp.includes('BERANGKAT');
-                    const isArr = !isOut && (locUp.startsWith('IN') || locUp.includes('GATEWAY IN') || locUp.includes('GW IN') || locUp.includes('SAMPAI') || locUp.includes('TIBA') || sData.jenisUpdate === 'Sampai');
+                    const isArr = !isOut && (/^IN(?:\s|$|[-:(])/.test(locUp) || locUp.includes('GATEWAY IN') || locUp.includes('GW IN') || locUp.includes('SAMPAI') || locUp.includes('TIBA') || sData.jenisUpdate === 'Sampai');
                     if (isArr) {
                         hasArrival = true;
-                        tripData.jamSampaiAktual = this.formatStandardDateTime(sData.jamUpdateAktual || tripData.jamSampaiAktual || new Date());
+                        // Jangan timpa jamSampaiAktual yang sudah ada eksplisit dari kolom JAM AKTUAL SAMPAI Excel
+                        if (!hasExplicitExcelArrival && sData.jamUpdateAktual) {
+                            tripData.jamSampaiAktual = this.formatStandardDateTime(sData.jamUpdateAktual);
+                        }
                     }
                 }
             });
         }
 
         if (hasArrival && tripData.jamSampaiAktual && !/^(kosong|belum|nihil|-|—)$/i.test(tripData.jamSampaiAktual)) {
-            const arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(depSlotIdx + 3, allSlotKeys.length - 1));
+            let arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(depSlotIdx + 3, allSlotKeys.length - 1));
+            const depD = this.parseStandardDate(tripData.jamBerangkat);
+            const arrD = this.parseStandardDate(tripData.jamSampaiAktual);
+            if (depD && arrD) {
+                const depMidnight = new Date(depD.getFullYear(), depD.getMonth(), depD.getDate()).getTime();
+                const arrMidnight = new Date(arrD.getFullYear(), arrD.getMonth(), arrD.getDate()).getTime();
+                const dayDiff = Math.max(0, Math.min(6, Math.round((arrMidnight - depMidnight) / 86400000)));
+                const computedIdx = (dayDiff * 6) + Math.floor(arrD.getHours() / 4);
+                arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(computedIdx, allSlotKeys.length - 1));
+            }
             const arrKey = allSlotKeys[arrSlotIdx];
             const destCode = (tripData.tlc || 'GATEWAY').substring(0, 3).toUpperCase();
-            if (!initialSlots[arrKey]) {
+            // Jika ada slot arrival Excel lama yang berbeda timestamp, sinkronkan dengan jamSampaiAktual baru
+            if (hasExplicitExcelArrival) {
+                allSlotKeys.forEach(sk => {
+                    const ex = initialSlots[sk];
+                    if (ex && ex.jenisUpdate === 'Sampai' && String(ex.keterangan || '').includes('(Excel)') && sk !== arrKey) {
+                        initialSlots[sk] = null;
+                    }
+                });
+            }
+            if (!initialSlots[arrKey] || hasExplicitExcelArrival) {
                 initialSlots[arrKey] = {
                     lokasi: `IN ${destCode}`,
                     keterangan: "Armada Sampai Tujuan (Excel)",
@@ -4308,6 +5105,7 @@ const JNTFirebaseService = {
             kodeTugas: kode,
             trip: tripData.trip,
             namaRute: tripData.namaRute,
+            tlc: tripData.tlc,
             platNomor: tripData.platNomor,
             vendor: tripData.vendor,
             driver1: tripData.driver1,
@@ -4318,6 +5116,7 @@ const JNTFirebaseService = {
             jamSampaiAktual: tripData.jamSampaiAktual,
             totalAwb: tripData.totalAwb,
             targetSLAHours: tripData.targetSLAOutboundHours,
+            alasan: tripData.alasan || '',
             statusSla: (hasArrival || (tripData.jamSampaiAktual && tripData.jamSampaiAktual !== '-')) ? 'COMPLETED' : 'BERJALAN',
             inputBy: inputBy,
             shiftId: shiftId,
@@ -4329,6 +5128,7 @@ const JNTFirebaseService = {
             kodeTugas: kode,
             trip: tripData.trip,
             namaRute: tripData.namaRute,
+            tlc: tripData.tlc,
             platNomor: tripData.platNomor,
             vendor: tripData.vendor,
             driver1: tripData.driver1,
@@ -4419,7 +5219,7 @@ const JNTFirebaseService = {
                     }
 
                     const plat = String(row.platNomor || '-').trim();
-                    const trip = String(row.trip || row.rute || row.namaRute || row.tlc || 'JKT - SUB').trim();
+                    const trip = this.normalizeKontainerToFuso(String(row.trip || row.rute || row.namaRute || row.tlc || 'JKT - SUB').trim());
                     const vendor = this.normalizeVendorName(String(row.vendor || '').trim(), plat);
 
                     const rawDriver = String(row.driver1 || row.driver || '-').trim();
@@ -4455,25 +5255,43 @@ const JNTFirebaseService = {
                     const inputBy = row.inputBy || defaultInputBy;
                     const masterInfo = await this.lookupTripMaster(trip || row.tlc);
                     const nowIso = new Date().toISOString();
+                    const resolvedJamBerangkat = jamBerangkat ? this.formatStandardDateTime(jamBerangkat) : (existing ? existing.jamBerangkat : this.formatStandardDateTime());
+                    const hasExplicitExcelArrival = Boolean(jamSampai);
+                    const resolvedJamSampaiRaw = hasExplicitExcelArrival ? this.formatStandardDateTime(jamSampai) : (existing ? existing.jamSampaiAktual : '');
+                    const resolvedJamSampai = resolvedJamSampaiRaw
+                        ? this.normalizeArrivalAgainstDeparture(resolvedJamBerangkat, resolvedJamSampaiRaw, targetSLA ? parseFloat(targetSLA) : masterInfo.targetSLAOutboundHours)
+                        : '';
+                    const resolvedTlc = (row.tlc && row.tlc !== '-')
+                        ? this.normalizeKontainerToFuso(row.tlc)
+                        : (/\b(CDD|FUSO|KONTAINER|CONTAINER)\b/i.test(trip) ? this.normalizeKontainerToFuso(trip) : (masterInfo.tlc || trip.substring(0, 3).toUpperCase()));
+                    const resolvedNamaRute = (row.namaRute && row.namaRute !== '-') ? row.namaRute : (masterInfo.rute || trip);
+                    const resolvedAlasan = (row.alasan !== undefined && row.alasan !== null && String(row.alasan).trim() !== '')
+                        ? String(row.alasan).trim()
+                        : (existing ? (existing.alasan || '') : '');
+                    const finalDriver1 = (d1Info.driver1 && d1Info.driver1 !== '-') ? d1Info.driver1 : (existing && existing.driver1 ? existing.driver1 : '-');
+                    const finalDriverPhone = d1Info.driverPhone || (existing ? (existing.driverPhone || '') : '');
+                    const finalDriver2 = driver2 || (existing ? (existing.driver2 || '') : '');
+                    const finalDriver2Phone = driver2Phone || (existing ? (existing.driver2Phone || '') : '');
 
                     const tripData = {
                         ...(existing || {}),
                         kodeTugas: kode,
                         platNomor: plat,
                         trip: trip,
-                        namaRute: masterInfo.rute || trip,
-                        tlc: row.tlc || masterInfo.tlc || trip.substring(0, 3).toUpperCase(),
+                        namaRute: resolvedNamaRute,
+                        tlc: resolvedTlc,
                         vendor: vendor,
-                        driver1: d1Info.driver1,
-                        driverPhone: d1Info.driverPhone,
-                        driver2: driver2,
-                        driver2Phone: driver2Phone,
-                        jamBerangkat: jamBerangkat ? this.formatStandardDateTime(jamBerangkat) : (existing ? existing.jamBerangkat : this.formatStandardDateTime()),
+                        driver1: finalDriver1,
+                        driverPhone: finalDriverPhone,
+                        driver2: finalDriver2,
+                        driver2Phone: finalDriver2Phone,
+                        jamBerangkat: resolvedJamBerangkat,
                         targetSLAOutboundHours: targetSLA ? parseFloat(targetSLA) : masterInfo.targetSLAOutboundHours,
                         targetSLARoundtripHours: masterInfo.targetSLARoundtripHours,
                         totalAwb: (totalAwb !== null) ? totalAwb : (existing ? existing.totalAwb : null),
-                        jamSampaiAktual: jamSampai ? this.formatStandardDateTime(jamSampai) : (existing ? existing.jamSampaiAktual : ''),
-                        status: jamSampai ? 'COMPLETED' : (existing ? existing.status : 'ON PROGRESS'),
+                        jamSampaiAktual: resolvedJamSampai,
+                        alasan: resolvedAlasan,
+                        status: resolvedJamSampai ? 'COMPLETED' : (existing ? existing.status : 'ON PROGRESS'),
                         inputBy: inputBy,
                         shiftId: shiftId,
                         updatedAt: nowIso
@@ -4519,22 +5337,42 @@ const JNTFirebaseService = {
                                 lastFilledLokasi = sData.lokasi;
                                 lastFilledTime = sData.jamUpdateAktual || lastFilledTime;
 
-                                const locUp = String(sData.lokasi).toUpperCase();
+                                const locUp = String(sData.lokasi).toUpperCase().trim();
                                 const isOut = locUp.startsWith('OUT') || locUp.includes('OUT JKT') || locUp.includes('BERANGKAT');
-                                const isArr = !isOut && (locUp.startsWith('IN') || locUp.includes('GATEWAY IN') || locUp.includes('GW IN') || locUp.includes('SAMPAI') || locUp.includes('TIBA') || sData.jenisUpdate === 'Sampai');
+                                const isArr = !isOut && (/^IN(?:\s|$|[-:(])/.test(locUp) || locUp.includes('GATEWAY IN') || locUp.includes('GW IN') || locUp.includes('SAMPAI') || locUp.includes('TIBA') || sData.jenisUpdate === 'Sampai');
                                 if (isArr) {
                                     hasArrival = true;
-                                    tripData.jamSampaiAktual = this.formatStandardDateTime(sData.jamUpdateAktual || tripData.jamSampaiAktual || new Date());
+                                    // Jangan timpa jamSampaiAktual yang sudah ada eksplisit dari kolom JAM AKTUAL SAMPAI Excel
+                                    if (!hasExplicitExcelArrival && sData.jamUpdateAktual) {
+                                        tripData.jamSampaiAktual = this.formatStandardDateTime(sData.jamUpdateAktual);
+                                    }
                                 }
                             }
                         });
                     }
 
                     if (hasArrival && tripData.jamSampaiAktual && !/^(kosong|belum|nihil|-|—)$/i.test(tripData.jamSampaiAktual)) {
-                        const arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(depSlotIdx + 3, allSlotKeys.length - 1));
+                        let arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(depSlotIdx + 3, allSlotKeys.length - 1));
+                        const depD = this.parseStandardDate(tripData.jamBerangkat);
+                        const arrD = this.parseStandardDate(tripData.jamSampaiAktual);
+                        if (depD && arrD) {
+                            const depMidnight = new Date(depD.getFullYear(), depD.getMonth(), depD.getDate()).getTime();
+                            const arrMidnight = new Date(arrD.getFullYear(), arrD.getMonth(), arrD.getDate()).getTime();
+                            const dayDiff = Math.max(0, Math.min(6, Math.round((arrMidnight - depMidnight) / 86400000)));
+                            const computedIdx = (dayDiff * 6) + Math.floor(arrD.getHours() / 4);
+                            arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(computedIdx, allSlotKeys.length - 1));
+                        }
                         const arrKey = allSlotKeys[arrSlotIdx];
                         const destCode = (tripData.tlc || 'GATEWAY').substring(0, 3).toUpperCase();
-                        if (!initialSlots[arrKey]) {
+                        if (hasExplicitExcelArrival) {
+                            allSlotKeys.forEach(sk => {
+                                const ex = initialSlots[sk];
+                                if (ex && ex.jenisUpdate === 'Sampai' && String(ex.keterangan || '').includes('(Excel)') && sk !== arrKey) {
+                                    initialSlots[sk] = null;
+                                }
+                            });
+                        }
+                        if (!initialSlots[arrKey] || hasExplicitExcelArrival) {
                             initialSlots[arrKey] = {
                                 lokasi: `IN ${destCode}`,
                                 keterangan: "Armada Sampai Tujuan (Excel)",
@@ -4555,6 +5393,7 @@ const JNTFirebaseService = {
                         kodeTugas: kode,
                         trip: tripData.trip,
                         namaRute: tripData.namaRute,
+                        tlc: tripData.tlc,
                         platNomor: tripData.platNomor,
                         vendor: tripData.vendor,
                         driver1: tripData.driver1,
@@ -4565,6 +5404,7 @@ const JNTFirebaseService = {
                         jamSampaiAktual: tripData.jamSampaiAktual,
                         totalAwb: tripData.totalAwb,
                         targetSLAHours: tripData.targetSLAOutboundHours,
+                        alasan: tripData.alasan || '',
                         statusSla: (hasArrival || (tripData.jamSampaiAktual && tripData.jamSampaiAktual !== '-')) ? 'COMPLETED' : 'BERJALAN',
                         inputBy: inputBy,
                         shiftId: shiftId,
@@ -4576,6 +5416,7 @@ const JNTFirebaseService = {
                         kodeTugas: kode,
                         trip: tripData.trip,
                         namaRute: tripData.namaRute,
+                        tlc: tripData.tlc,
                         platNomor: tripData.platNomor,
                         vendor: tripData.vendor,
                         driver1: tripData.driver1,
@@ -4735,9 +5576,9 @@ const JNTFirebaseService = {
                     for (const sk of slotKeys) {
                         const s = mon.slots[sk];
                         if (s && s.lokasi) {
-                            const uLoc = String(s.lokasi).toUpperCase();
+                            const uLoc = String(s.lokasi).toUpperCase().trim();
                             const isOut = uLoc.startsWith('OUT') || uLoc.includes('OUT JKT') || uLoc.includes('BERANGKAT');
-                            const isArr = !isOut && (uLoc.startsWith('IN') || uLoc.includes('GATEWAY IN') || uLoc.includes('GW IN') || uLoc.includes('SAMPAI') || uLoc.includes('TIBA') || s.jenisUpdate === 'Sampai');
+                            const isArr = !isOut && (/^IN(?:\s|$|[-:(])/.test(uLoc) || uLoc.includes('GATEWAY IN') || uLoc.includes('GW IN') || uLoc.includes('SAMPAI') || uLoc.includes('TIBA') || s.jenisUpdate === 'Sampai');
                             if (isArr) {
                                 item.jamSampaiAktual = s.jamUpdateAktual || mon.lastUpdateTime || '';
                                 break;
@@ -4900,9 +5741,9 @@ const JNTFirebaseService = {
         const kodeBalikan = returnObj.kodeTugasBalikan || returnObj.kodeBalikan || returnObj.kodeTugas || `${kodeTugas}-RET`;
         const kodeAsal = returnObj.kodeTugasAsal || kodeTugas;
         const originTrip = origin.trip || origin.namaRute || '';
-        const tripName = returnObj.trip || (originTrip ? `BALIKAN ${originTrip}` : 'BALIKAN GATEWAY - JKT999');
+        const tripName = this.normalizeKontainerToFuso(returnObj.trip || (originTrip ? `BALIKAN ${originTrip}` : 'BALIKAN GATEWAY - JKT999'));
         const tripUpper = String(tripName).toUpperCase();
-        const inferredFleet = tripUpper.includes('CDD') ? 'CDD' : (tripUpper.includes('KONTAINER') ? 'KONTAINER' : (tripUpper.includes('WINGBOX') ? 'WINGBOX' : 'FUSO'));
+        const inferredFleet = tripUpper.includes('CDD') ? 'CDD' : (tripUpper.includes('WINGBOX') ? 'WINGBOX' : 'FUSO');
         const vendor = returnObj.vendor || origin.vendor || (this.resolveTripVendor ? this.resolveTripVendor(origin) : '') || 'J&T';
         const platNomor = returnObj.platNomor || origin.platNomor || '-';
         const driver1 = returnObj.driver1 || origin.driver1 || '-';
@@ -4910,9 +5751,11 @@ const JNTFirebaseService = {
         const driver2 = returnObj.driver2 || origin.driver2 || '';
         const driver2Phone = returnObj.driver2Phone || origin.driver2Phone || '';
         const totalAwb = returnObj.totalAwb !== undefined ? returnObj.totalAwb : (origin.totalAwb || 0);
-        const tlc = returnObj.tlc || origin.tlc || `JKT999 ${inferredFleet}`;
-        const jenisMobil = returnObj.jenisMobil || origin.jenisMobil || inferredFleet;
-        const targetHours = returnObj.targetSLABalikanHours || returnObj.targetSLAHours || origin.targetSLAReturnHours || 16;
+        const tlc = this.normalizeKontainerToFuso(returnObj.tlc || origin.tlc || `JKT999 ${inferredFleet}`);
+        const jenisMobil = this.normalizeKontainerToFuso(returnObj.jenisMobil || origin.jenisMobil || inferredFleet);
+        const targetHours = this.resolveEffectiveReturnSLAHours
+            ? this.resolveEffectiveReturnSLAHours({ ...origin, ...returnObj, trip: tripName, tlc })
+            : (returnObj.targetSLABalikanHours || returnObj.targetSLAHours || origin.targetSLAReturnHours || 16);
         const jamBerangkat = returnObj.jamBerangkatGateway || returnObj.jamBerangkat || '';
         const jamSampai = returnObj.jamSampaiJKT999 || returnObj.jamSampaiAktual || '';
         const isFinished = Boolean(jamSampai && jamSampai !== '-');
@@ -5083,7 +5926,9 @@ const JNTFirebaseService = {
             const outData = await this.getDoc('sla_outbound', kodeTugas) || {};
             const retData = await this.getDoc('sla_return', kodeTugas) || {};
 
-            const targetSLAPP = incData.targetSLARoundtripHours || 32;
+            const targetSLAPP = this.resolveEffectiveRoundtripSLAHours
+                ? this.resolveEffectiveRoundtripSLAHours({ ...outData, ...incData })
+                : (incData.targetSLARoundtripHours || 32);
             const resolvedVendor = this.resolveTripVendor({
                 vendor: outData.vendor || incData.vendor || retData.vendor || '',
                 platNomor: outData.platNomor || incData.platNomor || retData.platNomor || ''
@@ -5667,7 +6512,9 @@ const JNTFirebaseService = {
                 const asalKey = updateObj.kodeTugasAsal || kodeTugas;
                 let retDoc = {};
                 try { retDoc = (await this.getDoc('sla_return', asalKey)) || {}; } catch (e) { }
-                const targetHours = updateObj.targetSLABalikanHours || retDoc.targetSLABalikanHours || 16;
+                const targetHours = this.resolveEffectiveReturnSLAHours
+                    ? this.resolveEffectiveReturnSLAHours({ ...retDoc, ...updateObj })
+                    : (updateObj.targetSLABalikanHours || retDoc.targetSLABalikanHours || 16);
                 const depStr = updateObj.jamBerangkatGateway || updateObj.jamBerangkat || retDoc.jamBerangkatGateway;
                 const dBerg = this.parseMonitoringDate ? this.parseMonitoringDate(depStr) : null;
                 const dSamp = this.parseMonitoringDate ? this.parseMonitoringDate(newSlotData.jamUpdateAktual) : null;
@@ -6053,6 +6900,115 @@ const JNTFirebaseService = {
         });
 
         return updatedData;
+    },
+
+    /**
+     * Hapus laporan Trouble & Laka (Firestore + Cache Lokal + Arsip Hosting + Pemulihan Status Armada)
+     */
+    async deleteTroubleIncident(incidentId) {
+        const targetId = String(incidentId || '').trim();
+        if (!targetId) throw new Error('ID kejadian tidak valid.');
+
+        const activeRole = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_user_role') : '') || '';
+        const normRole = this.normalizeRole ? this.normalizeRole(activeRole) : activeRole.toUpperCase();
+        const allowedDeleteRoles = new Set(['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR']);
+        if (!allowedDeleteRoles.has(normRole)) {
+            throw new Error('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT yang dapat menghapus data Trouble & Laka.');
+        }
+
+        const localList = this.getLocalStore('troubles') || [];
+        let targetDoc = localList.find(t => t && (t.incidentId === targetId || t.id === targetId || t._docId === targetId)) || null;
+        if (!targetDoc) {
+            try {
+                targetDoc = await this.getDoc('troubles', targetId);
+            } catch (_) { }
+        }
+
+        const docIdToDelete = (targetDoc && (targetDoc._docId || targetDoc.incidentId || targetDoc.id)) || targetId;
+        const kodeTugas = (targetDoc && targetDoc.kodeTugas && targetDoc.kodeTugas !== '-') ? String(targetDoc.kodeTugas).trim() : '';
+        const platNomor = (targetDoc && targetDoc.platNomor) ? targetDoc.platNomor : '-';
+        const jenis = (targetDoc && (targetDoc.kategoriTrouble || targetDoc.jenis)) ? (targetDoc.kategoriTrouble || targetDoc.jenis) : 'Trouble/Laka';
+        const wasOpen = targetDoc && targetDoc.status !== 'SUDAH SELESAI' && targetDoc.status !== 'SELESAI' && targetDoc.status !== 'RESOLVED';
+
+        // 1. Hapus dari Firestore terlebih dahulu (Server ACK / RBAC enforced)
+        await this.deleteDoc('troubles', docIdToDelete);
+        if (targetId !== docIdToDelete) {
+            await this.deleteDoc('troubles', targetId).catch(() => { });
+        }
+
+        // 2. Bersihkan cache RAM, localStorage, dan hosting archive store
+        const matchRemoved = (t) => !t || (t.incidentId !== targetId && t.id !== targetId && t._docId !== targetId && t.incidentId !== docIdToDelete && t.id !== docIdToDelete);
+        if (this._cachedSubData && Array.isArray(this._cachedSubData.troubles)) {
+            this._cachedSubData.troubles = this._cachedSubData.troubles.filter(matchRemoved);
+        }
+        if (this._hostingArchiveStore && this._hostingArchiveStore.troubles instanceof Map) {
+            this._hostingArchiveStore.troubles.delete(targetId);
+            this._hostingArchiveStore.troubles.delete(docIdToDelete);
+            this._persistHostingArchiveToLocalCache('troubles');
+        }
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const rawCache = localStorage.getItem('jnt_cache_troubles');
+                if (rawCache) {
+                    const arr = JSON.parse(rawCache);
+                    if (Array.isArray(arr)) {
+                        localStorage.setItem('jnt_cache_troubles', JSON.stringify(arr.filter(matchRemoved)));
+                    }
+                }
+            }
+        } catch (_) { }
+
+        // 3. Hapus juga dari arsip hosting cPanel (trouble_archive.php) di latar belakang
+        if (typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http')) {
+            this._getHostingAuthHeaders(true).then(headers => {
+                if (!headers['Authorization']) return;
+                return fetch('trouble_archive.php', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ action: 'delete', incidentIds: [targetId, docIdToDelete] })
+                });
+            }).catch(() => { });
+        }
+
+        // 4. Jika insiden yang dihapus masih aktif (KENDALA) dan tidak ada insiden aktif lain untuk kodeTugas tersebut,
+        // pulihkan status armada di Monitoring 4H, Incoming & SLA Outbound agar tidak tertahan di status KENDALA.
+        if (wasOpen && kodeTugas) {
+            const remainingOpen = (this.getLocalStore('troubles') || []).some(t =>
+                t && t.kodeTugas === kodeTugas &&
+                t.status !== 'SUDAH SELESAI' && t.status !== 'SELESAI' && t.status !== 'RESOLVED'
+            );
+            if (!remainingOpen) {
+                try {
+                    const incDoc = await this.getDoc('incoming', kodeTugas);
+                    if (incDoc && !incDoc._pendingDelete) {
+                        const slaDoc = await this.getDoc('sla_outbound', kodeTugas);
+                        const isCompletedTrip = incDoc.status === 'SUDAH SELESAI' || incDoc.status === 'COMPLETED' || Boolean(incDoc.jamSampaiAktual && incDoc.jamSampaiAktual !== '-');
+                        if (!isCompletedTrip) {
+                            await this.saveDoc('monitoring_4h', kodeTugas, { statusPerjalanan: 'ON PROGRESS' }, true);
+                            await this.saveDoc('incoming', kodeTugas, { status: 'SEDANG DIPROSES' }, true);
+                            await this.saveDoc('sla_outbound', kodeTugas, { statusSla: 'BERJALAN' }, true);
+                        } else {
+                            await this.saveDoc('monitoring_4h', kodeTugas, { statusPerjalanan: 'COMPLETED' }, true);
+                            await this.saveDoc('incoming', kodeTugas, { status: 'SUDAH SELESAI' }, true);
+                            await this.saveDoc('sla_outbound', kodeTugas, { statusSla: slaDoc && slaDoc.lateMinutes > 0 ? 'LATE' : 'ON TIME' }, true);
+                        }
+                    }
+                } catch (_) { }
+            }
+        }
+
+        this.notifyDataMutated({ colName: 'troubles', docId: docIdToDelete, action: 'delete', confirmed: true });
+
+        await this.logAuditEvent({
+            waktu: this.formatStandardDateTime(),
+            operator: (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || 'Supervisor',
+            shiftId: this.getActiveShiftId(),
+            modul: 'Trouble & Laka',
+            kodeTugas: kodeTugas || '-',
+            aktivitas: `[HAPUS TROUBLE & LAKA] Menghapus laporan ${docIdToDelete} (${platNomor} • ${jenis})`
+        }).catch(() => { });
+
+        return true;
     },
 
     // ----------------------------------------------------
@@ -7490,7 +8446,36 @@ const JNTFirebaseService = {
 
     // ----------------------------------------------------
     // 10. REAL-TIME NOTIFICATION CENTER ENGINE (Trouble, Check-in Slot 4 Jam & Overdue SLA)
+    // Tersinkronisasi 100% di seluruh halaman melalui shared snapshot + live listeners.
     // ----------------------------------------------------
+    _NOTIF_SNAPSHOT_STORAGE_KEY: 'jnt_notif_alerts_snapshot_v1',
+
+    _getNotifScopeId() {
+        const scope = this.getActiveVendorScope ? this.getActiveVendorScope() : null;
+        if (scope && scope.shortCode) return `VENDOR_${scope.shortCode}`;
+        return 'GLOBAL';
+    },
+
+    _readNotifSnapshot() {
+        try {
+            if (typeof localStorage === 'undefined') return null;
+            const raw = localStorage.getItem(this._NOTIF_SNAPSHOT_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || parsed.scope !== this._getNotifScopeId()) return null;
+            return parsed;
+        } catch (_) {
+            return null;
+        }
+    },
+
+    _writeNotifSnapshot(snapshot) {
+        try {
+            if (typeof localStorage === 'undefined') return;
+            localStorage.setItem(this._NOTIF_SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
+        } catch (_) { }
+    },
+
     subscribeNotifications(callback) {
         const DEMO_TRIP_IDS = new Set([
             'DBGX2610020001', 'DBGX2610020002', 'DBGX2610020003',
@@ -7498,177 +8483,323 @@ const JNTFirebaseService = {
             '4234234', 'DBDBDBDB'
         ]);
 
-        const buildAlerts = () => {
-            const alerts = [];
+        const buildAlerts = (fromStorageSync = false) => {
             const now = new Date();
+            const nowMs = now.getTime();
+            const scopeId = this._getNotifScopeId();
+            const vendorScope = this.getActiveVendorScope ? this.getActiveVendorScope() : null;
+            const matchesScope = (item) => !vendorScope || !this.isItemMatchingVendorScope || this.isItemMatchingVendorScope(item, vendorScope);
+
+            const cached = this._readNotifSnapshot() || {
+                scope: scopeId,
+                byCategory: { TROUBLE: [], CHECKIN_4H: [], SLA: [] },
+                updatedAt: { TROUBLE: 0, CHECKIN_4H: 0, SLA: 0 }
+            };
+            const byCategory = {
+                TROUBLE: Array.isArray(cached.byCategory?.TROUBLE) ? cached.byCategory.TROUBLE : [],
+                CHECKIN_4H: Array.isArray(cached.byCategory?.CHECKIN_4H) ? cached.byCategory.CHECKIN_4H : [],
+                SLA: Array.isArray(cached.byCategory?.SLA) ? cached.byCategory.SLA : []
+            };
+            const updatedAt = {
+                TROUBLE: Number(cached.updatedAt?.TROUBLE) || 0,
+                CHECKIN_4H: Number(cached.updatedAt?.CHECKIN_4H) || 0,
+                SLA: Number(cached.updatedAt?.SLA) || 0
+            };
+
             const currentClockSlot = this.getSlotForTime
                 ? this.getSlotForTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`)
                 : '08:00';
             const allSlotKeys = this.getMonitoringSlotKeys ? this.getMonitoringSlotKeys() : ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00'];
 
+            let didMutateSnapshot = false;
+
             // 1. 🚨 INCIDENT TROUBLE & LAKA AKTIF (BELUM SELESAI)
+            const hasTroublesMem = Boolean(this._cachedSubData && Array.isArray(this._cachedSubData['troubles']));
             const troubleList = this.getLocalStore('troubles') || [];
-            troubleList.forEach(item => {
-                if (!item || DEMO_TRIP_IDS.has(item.kodeTugas)) return;
-                const st = String(item.status || '').toUpperCase();
-                if (st !== 'SUDAH SELESAI' && st !== 'SELESAI' && st !== 'RESOLVED' && st !== 'CLOSED') {
-                    const isCritical = item.severity === 'CRITICAL' || item.severity === 'HIGH' || String(item.jenis || '').toLowerCase().includes('laka');
-                    alerts.push({
-                        id: item.incidentId || item.id || `TRB-${item.kodeTugas}`,
-                        category: 'TROUBLE',
-                        level: isCritical ? 'critical' : 'warning',
-                        type: 'CRITICAL_INCIDENT',
-                        title: `🚨 ${(item.jenis || 'Trouble').toUpperCase()} AKTIF (${item.severity || 'MEDIUM'})`,
-                        message: `${item.platNomor || '-'} (${item.kodeTugas || '-'}) • ${item.kategoriTrouble || item.deskripsi || '-'} di ${item.lokasiKejadian || '-'}`,
-                        timestamp: item.createdAt || now.toISOString(),
-                        link: `trouble.html?kodeTugas=${encodeURIComponent(item.kodeTugas || '')}`
-                    });
-                }
-            });
+            if (hasTroublesMem || troubleList.length > 0) {
+                const trbAlerts = [];
+                troubleList.forEach(item => {
+                    if (!item || DEMO_TRIP_IDS.has(item.kodeTugas) || !matchesScope(item)) return;
+                    const st = String(item.status || '').toUpperCase();
+                    if (st !== 'SUDAH SELESAI' && st !== 'SELESAI' && st !== 'RESOLVED' && st !== 'CLOSED') {
+                        const isCritical = item.severity === 'CRITICAL' || item.severity === 'HIGH' || String(item.jenis || '').toLowerCase().includes('laka');
+                        trbAlerts.push({
+                            id: item.incidentId || item.id || `TRB-${item.kodeTugas}`,
+                            category: 'TROUBLE',
+                            level: isCritical ? 'critical' : 'warning',
+                            type: 'CRITICAL_INCIDENT',
+                            title: `${(item.jenis || 'Trouble').toUpperCase()} AKTIF (${item.severity || 'MEDIUM'})`,
+                            message: `${item.platNomor || '-'} (${item.kodeTugas || '-'}) • ${item.kategoriTrouble || item.deskripsi || '-'} di ${item.lokasiKejadian || '-'}`,
+                            timestamp: item.createdAt || now.toISOString(),
+                            link: `trouble.html?kodeTugas=${encodeURIComponent(item.kodeTugas || '')}`
+                        });
+                    }
+                });
+                byCategory.TROUBLE = trbAlerts;
+                updatedAt.TROUBLE = nowMs;
+                didMutateSnapshot = true;
+            }
 
             // 2. ⏱️ PERINGATAN ARMADA BELUM CHECK-IN SLOT 4 JAM SAAT INI
+            const hasMonMem = Boolean(this._cachedSubData && Array.isArray(this._cachedSubData['monitoring_4h']));
             const monList = this.getLocalStore('monitoring_4h') || [];
-            const missingCheckinTrips = [];
+            if (hasMonMem || monList.length > 0) {
+                const monAlerts = [];
+                const missingCheckinTrips = [];
 
-            monList.forEach(m => {
-                if (!m) return;
-                const kode = m.kodeTugas || m.id;
-                if (!kode || DEMO_TRIP_IDS.has(kode)) return;
+                monList.forEach(m => {
+                    if (!m || !matchesScope(m)) return;
+                    const kode = m.kodeTugas || m.id;
+                    if (!kode || DEMO_TRIP_IDS.has(kode)) return;
 
-                // Cek apakah trip sudah selesai / sudah tiba (IN)
-                const stUpper = String(m.statusPerjalanan || m.status || '').toUpperCase();
-                const cleanArr = (m.jamSampaiAktual && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(m.jamSampaiAktual).trim()))
-                    ? String(m.jamSampaiAktual).trim()
-                    : '';
-                if (stUpper === 'COMPLETED' || stUpper === 'SUDAH SELESAI' || cleanArr) return;
+                    const stUpper = String(m.statusPerjalanan || m.status || '').toUpperCase();
+                    const cleanArr = (m.jamSampaiAktual && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(m.jamSampaiAktual).trim()))
+                        ? String(m.jamSampaiAktual).trim()
+                        : '';
+                    if (stUpper === 'COMPLETED' || stUpper === 'SUDAH SELESAI' || cleanArr) return;
 
-                let hasArrivalSlot = false;
-                if (m.slots && typeof m.slots === 'object') {
-                    for (const sVal of Object.values(m.slots)) {
-                        if (sVal && sVal.lokasi) {
-                            const locUp = String(sVal.lokasi).toUpperCase().trim();
-                            if (!locUp.startsWith('OUT') && (locUp === 'IN' || locUp.startsWith('IN ') || locUp.includes('SAMPAI') || sVal.jenisUpdate === 'Sampai')) {
-                                hasArrivalSlot = true;
-                                break;
+                    let hasArrivalSlot = false;
+                    if (m.slots && typeof m.slots === 'object') {
+                        for (const sVal of Object.values(m.slots)) {
+                            if (sVal && sVal.lokasi) {
+                                const locUp = String(sVal.lokasi).toUpperCase().trim();
+                                if (!locUp.startsWith('OUT') && (locUp === 'IN' || locUp.startsWith('IN ') || locUp.includes('SAMPAI') || sVal.jenisUpdate === 'Sampai')) {
+                                    hasArrivalSlot = true;
+                                    break;
+                                }
                             }
                         }
                     }
-                }
-                if (hasArrivalSlot) return;
+                    if (hasArrivalSlot) return;
 
-                // Tentukan slot 4 jam yang seharusnya di-check-in saat ini
-                const minSlotIdx = this.getMinCheckinSlotIndex ? this.getMinCheckinSlotIndex(m) : 1;
-                let targetSlotIdx = this.getCheckinSlotIndexByTime ? this.getCheckinSlotIndexByTime(m.jamBerangkat, now) : null;
-                if (targetSlotIdx === null || targetSlotIdx < 0) {
-                    targetSlotIdx = allSlotKeys.indexOf(currentClockSlot);
-                }
-                if (targetSlotIdx >= allSlotKeys.length) {
-                    targetSlotIdx = allSlotKeys.length - 1;
-                }
-
-                // Hanya ingatkan jika waktu saat ini sudah memasuki/melewati slot setelah keberangkatan (OUT JKT999)
-                if (targetSlotIdx >= minSlotIdx && targetSlotIdx >= 0) {
-                    const targetSlotKey = allSlotKeys[targetSlotIdx] || currentClockSlot;
-                    const slotObj = m.slots && m.slots[targetSlotKey];
-                    const isSlotFilled = Boolean(slotObj && (slotObj.lokasi || slotObj.statusUpdate === 'SUDAH UPDATE'));
-                    if (!isSlotFilled) {
-                        missingCheckinTrips.push({
-                            kodeTugas: kode,
-                            platNomor: m.platNomor || '-',
-                            rute: m.trip || m.namaRute || m.tlc || '-',
-                            vendor: this.formatVendorShort ? this.formatVendorShort(m.vendor) : (m.vendor || '-'),
-                            slotKey: targetSlotKey.replace(/^D\d+_/, ''),
-                            rawSlotKey: targetSlotKey
-                        });
+                    const minSlotIdx = this.getMinCheckinSlotIndex ? this.getMinCheckinSlotIndex(m) : 1;
+                    let targetSlotIdx = this.getCheckinSlotIndexByTime ? this.getCheckinSlotIndexByTime(m.jamBerangkat, now) : null;
+                    if (targetSlotIdx === null || targetSlotIdx < 0) {
+                        targetSlotIdx = allSlotKeys.indexOf(currentClockSlot);
                     }
-                }
-            });
+                    if (targetSlotIdx >= allSlotKeys.length) {
+                        targetSlotIdx = allSlotKeys.length - 1;
+                    }
 
-            if (missingCheckinTrips.length > 5) {
-                alerts.push({
-                    id: `MON-4H-SUMMARY-${currentClockSlot}`,
-                    category: 'CHECKIN_4H',
-                    level: 'warning',
-                    type: 'MISSING_CHECKIN_SUMMARY',
-                    title: `⏱️ ${missingCheckinTrips.length} ARMADA BELUM CHECK-IN SLOT ${currentClockSlot}`,
-                    message: `Terdapat ${missingCheckinTrips.length} armada sedang berjalan yang belum di-update posisinya pada slot ${currentClockSlot} WIB. Klik untuk update di Monitoring 4 Jam.`,
-                    timestamp: now.toISOString(),
-                    link: 'monitoring.html'
+                    if (targetSlotIdx >= minSlotIdx && targetSlotIdx >= 0) {
+                        const targetSlotKey = allSlotKeys[targetSlotIdx] || currentClockSlot;
+                        const slotObj = m.slots && m.slots[targetSlotKey];
+                        const isSlotFilled = Boolean(slotObj && (slotObj.lokasi || slotObj.statusUpdate === 'SUDAH UPDATE'));
+                        if (!isSlotFilled) {
+                            missingCheckinTrips.push({
+                                kodeTugas: kode,
+                                platNomor: m.platNomor || '-',
+                                rute: m.trip || m.namaRute || m.tlc || '-',
+                                vendor: this.formatVendorShort ? this.formatVendorShort(m.vendor) : (m.vendor || '-'),
+                                slotKey: targetSlotKey.replace(/^D\d+_/, ''),
+                                rawSlotKey: targetSlotKey
+                            });
+                        }
+                    }
                 });
+
+                if (missingCheckinTrips.length > 5) {
+                    monAlerts.push({
+                        id: `MON-4H-SUMMARY-${currentClockSlot}`,
+                        category: 'CHECKIN_4H',
+                        level: 'warning',
+                        type: 'MISSING_CHECKIN_SUMMARY',
+                        title: `${missingCheckinTrips.length} ARMADA BELUM CHECK-IN SLOT ${currentClockSlot}`,
+                        message: `Terdapat ${missingCheckinTrips.length} armada sedang berjalan yang belum di-update posisinya pada slot ${currentClockSlot} WIB. Klik untuk update di Monitoring 4 Jam.`,
+                        timestamp: now.toISOString(),
+                        link: 'monitoring.html'
+                    });
+                }
+
+                missingCheckinTrips.slice(0, 6).forEach(item => {
+                    monAlerts.push({
+                        id: `MON-4H-${item.kodeTugas}-${item.rawSlotKey}`,
+                        category: 'CHECKIN_4H',
+                        level: 'warning',
+                        type: 'MISSING_CHECKIN_4H',
+                        title: `BELUM CHECK-IN 4 JAM (SLOT ${item.slotKey})`,
+                        message: `${item.platNomor} (${item.kodeTugas}) • Rute ${item.rute} [${item.vendor}] belum update posisi slot ${item.slotKey} WIB`,
+                        timestamp: now.toISOString(),
+                        link: `monitoring.html?kodeTugas=${encodeURIComponent(item.kodeTugas)}`
+                    });
+                });
+
+                byCategory.CHECKIN_4H = monAlerts;
+                updatedAt.CHECKIN_4H = nowMs;
+                didMutateSnapshot = true;
             }
 
-            missingCheckinTrips.slice(0, 6).forEach(item => {
-                alerts.push({
-                    id: `MON-4H-${item.kodeTugas}-${item.rawSlotKey}`,
-                    category: 'CHECKIN_4H',
-                    level: 'warning',
-                    type: 'MISSING_CHECKIN_4H',
-                    title: `⏱️ BELUM CHECK-IN 4 JAM (SLOT ${item.slotKey})`,
-                    message: `${item.platNomor} (${item.kodeTugas}) • Rute ${item.rute} [${item.vendor}] belum update posisi slot ${item.slotKey} WIB`,
-                    timestamp: now.toISOString(),
-                    link: `monitoring.html?kodeTugas=${encodeURIComponent(item.kodeTugas)}`
-                });
-            });
+            // 3. ⏰ PERINGATAN SLA OVERDUE / HAMPIR HABIS PADA ARMADA BERANGKAT & BALIKAN
+            const hasSlaOutMem = Boolean(this._cachedSubData && Array.isArray(this._cachedSubData['sla_outbound']));
+            const hasSlaRetMem = Boolean(this._cachedSubData && Array.isArray(this._cachedSubData['sla_return']));
+            const slaOutList = this.getLocalStore('sla_outbound') || [];
+            const slaRetList = this.getLocalStore('sla_return') || [];
+            if (hasSlaOutMem || hasSlaRetMem || slaOutList.length > 0 || slaRetList.length > 0) {
+                const slaAlerts = [];
+                const evalSlaState = (depStr, targetH) => {
+                    if (!depStr || !(targetH > 0)) return null;
+                    if (typeof window !== 'undefined' && window.SLACountdownEngine && typeof window.SLACountdownEngine.calculateSLAState === 'function') {
+                        return window.SLACountdownEngine.calculateSLAState(depStr, targetH, '');
+                    }
+                    const depDt = this.parseStandardDate ? this.parseStandardDate(depStr) : new Date(depStr);
+                    if (depDt && !isNaN(depDt.getTime())) {
+                        const targetMs = depDt.getTime() + (targetH * 3600 * 1000);
+                        const remainingMs = targetMs - nowMs;
+                        return { isOverdue: remainingMs <= 0, remainingMs };
+                    }
+                    return null;
+                };
 
-            // 3. ⏰ PERINGATAN SLA OVERDUE / HAMPIR HABIS PADA ARMADA BERJALAN
-            const slaList = this.getLocalStore('sla_outbound') || [];
-            slaList.forEach(s => {
-                if (!s) return;
-                const kode = s.kodeTugas || s.id;
-                if (!kode || DEMO_TRIP_IDS.has(kode)) return;
-                const cleanArr = (s.jamSampaiAktual && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(s.jamSampaiAktual).trim()))
-                    ? String(s.jamSampaiAktual).trim()
-                    : '';
-                if (cleanArr || s.statusSla === 'COMPLETED' || s.statusSla === 'ON TIME' || s.statusSla === 'LATE' || s.status === 'SUDAH SELESAI') return;
+                // 3a. Armada Berangkat (Outbound)
+                slaOutList.forEach(s => {
+                    if (!s || !matchesScope(s)) return;
+                    const kode = s.kodeTugas || s.id;
+                    if (!kode || DEMO_TRIP_IDS.has(kode)) return;
+                    const cleanArr = (s.jamSampaiAktual && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(s.jamSampaiAktual).trim()))
+                        ? String(s.jamSampaiAktual).trim()
+                        : '';
+                    if (cleanArr || s.statusSla === 'COMPLETED' || s.statusSla === 'ON TIME' || s.statusSla === 'LATE' || s.status === 'SUDAH SELESAI') return;
 
-                const targetH = this.resolveEffectiveTargetSLAHours ? this.resolveEffectiveTargetSLAHours(s) : (parseFloat(s.targetSLAHours) || 16);
-                if (s.jamBerangkat && window.SLACountdownEngine) {
-                    const state = window.SLACountdownEngine.calculateSLAState(s.jamBerangkat, targetH, '');
+                    const targetH = this.resolveEffectiveTargetSLAHours ? this.resolveEffectiveTargetSLAHours(s) : (parseFloat(s.targetSLAHours) || 16);
+                    const state = evalSlaState(s.jamBerangkat, targetH);
                     if (state && state.isOverdue) {
-                        alerts.push({
+                        const targetFmt = this.formatHoursToHHMM ? this.formatHoursToHHMM(targetH) : `${targetH} Jam`;
+                        slaAlerts.push({
                             id: `SLA-OVERDUE-${kode}`,
                             category: 'SLA',
                             level: 'critical',
                             type: 'SLA_OVERDUE',
-                            title: `🚨 SLA MELEWATI TARGET (${targetH} Jam)`,
+                            title: `SLA MELEWATI TARGET (${targetFmt})`,
                             message: `${s.platNomor || '-'} (${kode}) • Rute ${s.trip || s.namaRute || '-'} belum konfirmasi tiba & sudah melewati batas SLA`,
                             timestamp: now.toISOString(),
                             link: `sla-vendor.html?kodeTugas=${encodeURIComponent(kode)}`
                         });
                     } else if (state && typeof state.remainingMs === 'number' && state.remainingMs > 0 && state.remainingMs <= 2 * 3600 * 1000) {
                         const remMin = Math.max(1, Math.round(state.remainingMs / 60000));
-                        alerts.push({
+                        const targetFmt = this.formatHoursToHHMM ? this.formatHoursToHHMM(targetH) : `${targetH} Jam`;
+                        slaAlerts.push({
                             id: `SLA-WARN-${kode}`,
                             category: 'SLA',
                             level: 'info',
                             type: 'SLA_NEAR_DEADLINE',
-                            title: `⏰ SLA SISA ${remMin} MENIT`,
-                            message: `${s.platNomor || '-'} (${kode}) • Rute ${s.trip || s.namaRute || '-'} mendekati batas target SLA (${targetH} Jam)`,
+                            title: `SLA SISA ${remMin} MENIT`,
+                            message: `${s.platNomor || '-'} (${kode}) • Rute ${s.trip || s.namaRute || '-'} mendekati batas target SLA (${targetFmt})`,
                             timestamp: now.toISOString(),
                             link: `sla-vendor.html?kodeTugas=${encodeURIComponent(kode)}`
                         });
                     }
-                }
-            });
+                });
 
-            callback(alerts);
+                // 3b. Armada Balikan (Return)
+                slaRetList.forEach(r => {
+                    if (!r || !matchesScope(r)) return;
+                    const kode = r.kodeTugasBalikan || r.kodeBalikan || r.kodeTugas || r.id;
+                    if (!kode || DEMO_TRIP_IDS.has(kode)) return;
+                    const rawArr = r.jamSampaiJKT999 || r.jamSampaiAktual || '';
+                    const cleanArr = (rawArr && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(rawArr).trim()))
+                        ? String(rawArr).trim()
+                        : '';
+                    if (cleanArr || r.statusBalikan === 'SUDAH SELESAI' || r.statusPerjalanan === 'COMPLETED' || r.statusSla === 'COMPLETED' || r.statusSla === 'ON TIME' || r.statusSla === 'LATE') return;
+
+                    const depStr = r.jamBerangkatGateway || r.jamBerangkat || '';
+                    const targetH = this.resolveEffectiveReturnSLAHours ? this.resolveEffectiveReturnSLAHours(r) : (parseFloat(r.targetSLABalikanHours || r.targetSLAHours) || 16);
+                    const state = evalSlaState(depStr, targetH);
+                    if (state && state.isOverdue) {
+                        const targetFmt = this.formatHoursToHHMM ? this.formatHoursToHHMM(targetH) : `${targetH} Jam`;
+                        slaAlerts.push({
+                            id: `SLA-RET-OVERDUE-${kode}`,
+                            category: 'SLA',
+                            level: 'critical',
+                            type: 'SLA_OVERDUE',
+                            title: `SLA BALIKAN MELEWATI TARGET (${targetFmt})`,
+                            message: `${r.platNomor || '-'} (${kode}) • Rute ${r.trip || r.namaRute || 'Gateway → JKT999'} belum konfirmasi tiba JKT999 & sudah melewati batas SLA`,
+                            timestamp: now.toISOString(),
+                            link: `sla-vendor.html?tab=return&kodeTugas=${encodeURIComponent(kode)}`
+                        });
+                    } else if (state && typeof state.remainingMs === 'number' && state.remainingMs > 0 && state.remainingMs <= 2 * 3600 * 1000) {
+                        const remMin = Math.max(1, Math.round(state.remainingMs / 60000));
+                        const targetFmt = this.formatHoursToHHMM ? this.formatHoursToHHMM(targetH) : `${targetH} Jam`;
+                        slaAlerts.push({
+                            id: `SLA-RET-WARN-${kode}`,
+                            category: 'SLA',
+                            level: 'info',
+                            type: 'SLA_NEAR_DEADLINE',
+                            title: `SLA BALIKAN SISA ${remMin} MENIT`,
+                            message: `${r.platNomor || '-'} (${kode}) • Rute ${r.trip || r.namaRute || 'Gateway → JKT999'} mendekati batas target SLA (${targetFmt})`,
+                            timestamp: now.toISOString(),
+                            link: `sla-vendor.html?tab=return&kodeTugas=${encodeURIComponent(kode)}`
+                        });
+                    }
+                });
+
+                byCategory.SLA = slaAlerts;
+                updatedAt.SLA = nowMs;
+                didMutateSnapshot = true;
+            }
+
+            if (didMutateSnapshot && !fromStorageSync) {
+                this._writeNotifSnapshot({ scope: scopeId, byCategory, updatedAt });
+            }
+
+            const mergedAlerts = [
+                ...byCategory.TROUBLE,
+                ...byCategory.CHECKIN_4H,
+                ...byCategory.SLA
+            ];
+            callback(mergedAlerts);
         };
 
-        const unsubTroubles = this.createSub('troubles', () => {
-            buildAlerts();
-        });
+        // Emit instan dari snapshot tersimpan (0ms, 0 Firestore Read, langsung sinkron di setiap menu!)
+        buildAlerts(true);
+
+        // ⚡ KUOTA OPTIMIZATION: JANGAN membuka listener onSnapshot ke monitoring_4h, sla_outbound, atau troubles
+        // dari widget lonceng notifikasi! Data notifikasi diperbarui otomatis saat halaman operasional memuat koleksinya,
+        // atau lewat 1x query ringan .get() khusus trouble aktif ONLY jika snapshot kosong / >5 menit belum pernah dicek.
+        const TROUBLE_STALE_MS = 5 * 60 * 1000;
+        const initSnap = this._readNotifSnapshot();
+        const troubleStale = !initSnap || (Date.now() - (Number(initSnap.updatedAt?.TROUBLE) || 0)) > TROUBLE_STALE_MS;
+        let troubleFetchTimer = null;
+        if (troubleStale && window.db) {
+            troubleFetchTimer = setTimeout(async () => {
+                const alreadySubbed = Boolean(this._sharedListeners && this._sharedListeners['troubles']);
+                if (alreadySubbed) return;
+                try {
+                    const vendorScope = this.getActiveVendorScope ? this.getActiveVendorScope() : null;
+                    let q = window.db.collection('troubles');
+                    if (vendorScope && vendorScope.fullName) {
+                        q = q.where('vendor', '==', vendorScope.fullName);
+                    }
+                    const snap = await q.limit(50).get();
+                    const docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                    this._cachedSubData = this._cachedSubData || {};
+                    this._cachedSubData['troubles'] = docs;
+                    buildAlerts(false);
+                } catch (_) { }
+            }, 1200);
+        }
 
         const onDataUpdated = () => {
-            buildAlerts();
+            buildAlerts(false);
+        };
+        const onStorageSync = (ev) => {
+            if (ev && ev.key === this._NOTIF_SNAPSHOT_STORAGE_KEY) {
+                buildAlerts(true);
+            }
         };
         window.addEventListener('jnt_data_updated', onDataUpdated);
+        window.addEventListener('jnt_notif_source_synced', onDataUpdated);
+        window.addEventListener('jnt_route_sla_updated', onDataUpdated);
+        window.addEventListener('storage', onStorageSync);
 
-        // Evaluasi ulang setiap 60 detik jika pergantian jam memasuki slot 4 jam baru
-        const slotTimer = setInterval(buildAlerts, 60000);
+        // Evaluasi ulang lokal setiap 60 detik (0 Firestore Read!) jika pergantian jam memasuki slot 4 jam baru
+        const slotTimer = setInterval(() => buildAlerts(false), 60000);
 
         return () => {
-            if (typeof unsubTroubles === 'function') unsubTroubles();
+            if (troubleFetchTimer) clearTimeout(troubleFetchTimer);
             window.removeEventListener('jnt_data_updated', onDataUpdated);
+            window.removeEventListener('jnt_notif_source_synced', onDataUpdated);
+            window.removeEventListener('jnt_route_sla_updated', onDataUpdated);
+            window.removeEventListener('storage', onStorageSync);
             clearInterval(slotTimer);
         };
     }
@@ -7679,6 +8810,622 @@ window.JNTFirebaseService = JNTFirebaseService;
 window.jntFormatDateTime = (val) => JNTFirebaseService.formatStandardDateTime(val);
 window.jntParseDate = (val) => JNTFirebaseService.parseStandardDate(val);
 window.jntFormatRuteAndTLC = (item) => JNTFirebaseService.formatRuteAndTLC(item);
+
+// ============================================================================
+// ⚡ PERSISTENT CROSS-PAGE BACKGROUND JOB QUEUE ENGINE (IndexedDB + Checkpointing)
+// Menjamin proses Upload Excel & Hapus Armada (Bulk/Single) TETAP BERJALAN SAMPAI 100%
+// walaupun user berpindah menu (Report -> SLA -> Monitoring -> Dashboard, dll) atau reload!
+// ============================================================================
+const JNTBackgroundJobs = (() => {
+    const DB_NAME = 'jnt_bg_jobs_v1';
+    const STORE_NAME = 'jobs';
+    const LOCK_KEY = 'jnt_bg_job_runner_lock';
+    const LOCK_TTL_MS = 6500;
+    const HEARTBEAT_MS = 1500;
+    const IMPORT_CHUNK_SIZE = 50; // 50 trip x 3 koleksi = 150 ops (~1 detik/checkpoint)
+    const DELETE_CHUNK_SIZE = 40; // 40 trip x <=7 ops = <=280 ops (~1 detik/checkpoint)
+    const TAB_ID = `TAB-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const _memFallback = new Map();
+    const _cancelledIds = new Set();
+    let _dbPromise = null;
+    let _isProcessing = false;
+    let _heartbeatTimer = null;
+    let _pollTimer = null;
+    let _channel = null;
+
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            _channel = new BroadcastChannel('jnt_bg_jobs_channel');
+            _channel.onmessage = (ev) => {
+                if (!ev || !ev.data) return;
+                if (ev.data.type === 'cancel' && ev.data.jobId) {
+                    _cancelledIds.add(ev.data.jobId);
+                }
+                if (ev.data.type === 'update') {
+                    _emitJobsChanged(ev.data.jobs || null);
+                }
+                if (ev.data.type === 'kick') {
+                    resumePendingJobs();
+                }
+            };
+        }
+    } catch (_) { }
+
+    function _openDB() {
+        if (_dbPromise) return _dbPromise;
+        if (typeof indexedDB === 'undefined') {
+            _dbPromise = Promise.resolve(null);
+            return _dbPromise;
+        }
+        _dbPromise = new Promise((resolve) => {
+            try {
+                const req = indexedDB.open(DB_NAME, 1);
+                req.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains(STORE_NAME)) {
+                        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch (_) {
+                resolve(null);
+            }
+        });
+        return _dbPromise;
+    }
+
+    async function _putJob(job) {
+        const clone = { ...job, updatedAt: Date.now() };
+        _memFallback.set(clone.id, clone);
+        const db = await _openDB();
+        if (!db) return clone;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(STORE_NAME, 'readwrite');
+                tx.objectStore(STORE_NAME).put(clone);
+                tx.oncomplete = () => resolve(clone);
+                tx.onerror = () => resolve(clone);
+            } catch (_) {
+                resolve(clone);
+            }
+        });
+    }
+
+    async function _getJob(id) {
+        const db = await _openDB();
+        if (!db) return _memFallback.get(id) || null;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(STORE_NAME, 'readonly');
+                const req = tx.objectStore(STORE_NAME).get(id);
+                req.onsuccess = () => resolve(req.result || _memFallback.get(id) || null);
+                req.onerror = () => resolve(_memFallback.get(id) || null);
+            } catch (_) {
+                resolve(_memFallback.get(id) || null);
+            }
+        });
+    }
+
+    async function _deleteJob(id) {
+        _memFallback.delete(id);
+        const db = await _openDB();
+        if (!db) return;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(STORE_NAME, 'readwrite');
+                tx.objectStore(STORE_NAME).delete(id);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            } catch (_) {
+                resolve();
+            }
+        });
+    }
+
+    async function getAllJobs() {
+        const db = await _openDB();
+        if (!db) {
+            return Array.from(_memFallback.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        }
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(STORE_NAME, 'readonly');
+                const req = tx.objectStore(STORE_NAME).getAll();
+                req.onsuccess = () => {
+                    const list = Array.isArray(req.result) ? req.result : [];
+                    list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                    resolve(list);
+                };
+                req.onerror = () => resolve(Array.from(_memFallback.values()));
+            } catch (_) {
+                resolve(Array.from(_memFallback.values()));
+            }
+        });
+    }
+
+    function _summarizeJob(job) {
+        if (!job) return null;
+        return {
+            id: job.id,
+            type: job.type,
+            label: job.label,
+            status: job.status,
+            total: job.total || 0,
+            processed: job.processed || 0,
+            successCount: job.successCount || 0,
+            errorCount: job.errorCount || 0,
+            remainingCount: Array.isArray(job.remainingItems) ? job.remainingItems.length : 0,
+            failedCount: Array.isArray(job.failedItems) ? job.failedItems.length : 0,
+            lastError: (job.errors && job.errors.length > 0) ? job.errors[job.errors.length - 1] : '',
+            options: job.options || {},
+            createdAt: job.createdAt,
+            updatedAt: job.updatedAt,
+            finishedAt: job.finishedAt || null
+        };
+    }
+
+    function _emitJobsChanged(summaries = null) {
+        const dispatch = (list) => {
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('jnt_bg_jobs_updated', { detail: { jobs: list } }));
+            }
+        };
+        if (Array.isArray(summaries)) {
+            dispatch(summaries);
+        } else {
+            getAllJobs().then(jobs => dispatch(jobs.map(_summarizeJob))).catch(() => { });
+        }
+    }
+
+    async function _broadcastState() {
+        const jobs = await getAllJobs();
+        const summaries = jobs.map(_summarizeJob);
+        _emitJobsChanged(summaries);
+        try {
+            if (_channel) _channel.postMessage({ type: 'update', jobs: summaries });
+        } catch (_) { }
+        return summaries;
+    }
+
+    function _acquireRunnerLock() {
+        if (typeof localStorage === 'undefined') return true;
+        try {
+            const raw = localStorage.getItem(LOCK_KEY);
+            const now = Date.now();
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.tabId && parsed.tabId !== TAB_ID && (now - (parsed.heartbeatAt || 0)) < LOCK_TTL_MS) {
+                    return false; // Tab lain sedang aktif menjalankan job
+                }
+            }
+            localStorage.setItem(LOCK_KEY, JSON.stringify({ tabId: TAB_ID, heartbeatAt: now }));
+            return true;
+        } catch (_) {
+            return true;
+        }
+    }
+
+    function _refreshRunnerLock() {
+        if (typeof localStorage === 'undefined') return;
+        try {
+            localStorage.setItem(LOCK_KEY, JSON.stringify({ tabId: TAB_ID, heartbeatAt: Date.now() }));
+        } catch (_) { }
+    }
+
+    function _releaseRunnerLock() {
+        if (typeof localStorage === 'undefined') return;
+        try {
+            const raw = localStorage.getItem(LOCK_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.tabId === TAB_ID) {
+                    localStorage.removeItem(LOCK_KEY);
+                }
+            }
+        } catch (_) { }
+    }
+
+    function _isLoginPage() {
+        if (typeof window === 'undefined' || !window.location) return false;
+        const p = String(window.location.pathname || '').toLowerCase();
+        return p.endsWith('/index.html') || p === '/' || p === '';
+    }
+
+    async function _waitForFirebaseReady(timeoutMs = 8000) {
+        if (typeof window === 'undefined' || !window.db) return false;
+        if (!window.auth) return true;
+        if (window.auth.currentUser && !window.auth.currentUser.isAnonymous) return true;
+
+        return new Promise((resolve) => {
+            let done = false;
+            const finish = (ok) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                if (typeof unsub === 'function') {
+                    try { unsub(); } catch (_) { }
+                }
+                resolve(ok);
+            };
+            const timer = setTimeout(() => {
+                const u = window.auth && window.auth.currentUser;
+                finish(Boolean(u && !u.isAnonymous));
+            }, timeoutMs);
+            const unsub = window.auth.onAuthStateChanged((u) => {
+                if (u && !u.isAnonymous) finish(true);
+            });
+        });
+    }
+
+    async function _runJob(job) {
+        const isImport = job.type === 'EXCEL_IMPORT';
+        const chunkSize = isImport ? IMPORT_CHUNK_SIZE : DELETE_CHUNK_SIZE;
+
+        while (Array.isArray(job.remainingItems) && job.remainingItems.length > 0) {
+            // Cek status cancel (baik dari tab ini maupun tab lain via IndexedDB)
+            const fresh = await _getJob(job.id);
+            if (_cancelledIds.has(job.id) || (fresh && fresh.status === 'cancelled')) {
+                job.status = 'cancelled';
+                job.finishedAt = Date.now();
+                await _putJob(job);
+                await _broadcastState();
+                return;
+            }
+
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                // Tunggu koneksi kembali online (jangan langsung gagalkan job)
+                await _putJob(job);
+                await _broadcastState();
+                return;
+            }
+
+            _refreshRunnerLock();
+
+            const chunk = job.remainingItems.slice(0, chunkSize);
+            try {
+                if (isImport) {
+                    const res = await JNTFirebaseService.importTripsBatchFromExcel(
+                        chunk,
+                        { upsert: job.options?.upsert !== false },
+                        null
+                    );
+                    job.successCount = (job.successCount || 0) + (res.successCount || 0);
+                    job.errorCount = (job.errorCount || 0) + (res.errorCount || 0);
+                    if (Array.isArray(res.errors) && res.errors.length > 0) {
+                        job.errors = (job.errors || []).concat(res.errors).slice(-25);
+                    }
+                    if (Array.isArray(res.failedRows) && res.failedRows.length > 0) {
+                        job.failedItems = (job.failedItems || []).concat(res.failedRows);
+                    }
+                } else {
+                    const res = await JNTFirebaseService.deleteTripsBatchCascade(
+                        chunk,
+                        Boolean(job.options?.isReturn),
+                        null,
+                        { skipAuditLog: true }
+                    );
+                    job.successCount = (job.successCount || 0) + (res.deletedCount || 0);
+                    job.errorCount = (job.errorCount || 0) + (res.errorCount || 0);
+                    if (Array.isArray(res.errors) && res.errors.length > 0) {
+                        job.errors = (job.errors || []).concat(res.errors).slice(-25);
+                    }
+                    if (Array.isArray(res.failedCodes) && res.failedCodes.length > 0) {
+                        job.failedItems = (job.failedItems || []).concat(res.failedCodes);
+                    }
+                }
+            } catch (chunkErr) {
+                job.errorCount = (job.errorCount || 0) + chunk.length;
+                job.errors = (job.errors || []).concat([chunkErr.message || String(chunkErr)]).slice(-25);
+                job.failedItems = (job.failedItems || []).concat(chunk);
+            }
+
+            // Checkpoint segera setelah 1 chunk terkonfirmasi!
+            job.remainingItems = job.remainingItems.slice(chunk.length);
+            job.processed = Math.min(job.total, (job.processed || 0) + chunk.length);
+            await _putJob(job);
+            await _broadcastState();
+        }
+
+        // 100% seluruh item selesai diproses!
+        job.processed = job.total;
+        job.finishedAt = Date.now();
+        if ((job.errorCount || 0) === 0 && (job.successCount || 0) > 0) {
+            job.status = 'completed';
+        } else if ((job.successCount || 0) > 0) {
+            job.status = 'completed_with_errors';
+        } else {
+            job.status = 'failed';
+        }
+        await _putJob(job);
+
+        // Catat 1 Audit Log terpusat ketika seluruh job 100% selesai
+        if ((job.successCount || 0) > 0) {
+            const operator = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || job.operator || 'Operator';
+            if (isImport) {
+                JNTFirebaseService.logAuditEvent({
+                    waktu: JNTFirebaseService.formatStandardDateTime(),
+                    operator,
+                    shiftId: JNTFirebaseService.getActiveShiftId(),
+                    modul: 'Report & Excel',
+                    kodeTugas: '-',
+                    aktivitas: `Upload Excel SLA/4H (Background 100%): ${job.successCount} berhasil, ${job.errorCount || 0} gagal (${job.options?.fileName || 'Excel'})`
+                }).catch(() => { });
+            } else {
+                const isRet = Boolean(job.options?.isReturn);
+                const sample = (job.sampleCodes || []).join(', ');
+                JNTFirebaseService.logAuditEvent({
+                    waktu: JNTFirebaseService.formatStandardDateTime(),
+                    operator,
+                    shiftId: JNTFirebaseService.getActiveShiftId(),
+                    modul: isRet ? 'SLA Balikan (Bulk Delete)' : 'Bulk Delete',
+                    kodeTugas: job.total === 1 && job.sampleCodes?.[0] ? job.sampleCodes[0] : `${job.successCount} Kode Tugas`,
+                    aktivitas: `[BULK DELETE 100%] Menghapus ${job.successCount} perjalanan${isRet ? ' balikan' : ''}${sample ? ': ' + sample : ''}`
+                }).catch(() => { });
+            }
+        }
+
+        // Beritahu semua UI & tampilkan toast selesai 100%
+        await _broadcastState();
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { collection: 'sla_outbound', bgJobCompleted: job.id } }));
+            window.dispatchEvent(new CustomEvent('jnt_bg_job_finished', { detail: { job: _summarizeJob(job) } }));
+            if (typeof window.showToastNotification === 'function') {
+                if (job.status === 'completed') {
+                    window.showToastNotification(
+                        isImport ? '🚀 UPLOAD EXCEL SELESAI 100%' : '🗑️ HAPUS ARMADA SELESAI 100%',
+                        isImport
+                            ? `Seluruh ${job.successCount} data perjalanan telah terkonfirmasi tersimpan di Cloud Firestore!`
+                            : `Seluruh ${job.successCount} data perjalanan berhasil dihapus dari sistem.`,
+                        'success',
+                        6000
+                    );
+                } else if (job.status === 'completed_with_errors') {
+                    window.showToastNotification(
+                        isImport ? '⚠️ UPLOAD EXCEL SELESAI SEBAGIAN' : '⚠️ HAPUS ARMADA SELESAI SEBAGIAN',
+                        `${job.successCount} berhasil, ${job.errorCount} gagal. Klik "Ulangi Gagal" pada panel progres.`,
+                        'warning',
+                        7000
+                    );
+                } else {
+                    window.showToastNotification(
+                        isImport ? '❌ UPLOAD EXCEL GAGAL' : '❌ HAPUS ARMADA GAGAL',
+                        job.errors?.[0] || 'Proses gagal. Silakan cek koneksi atau klik "Ulangi Gagal".',
+                        'error',
+                        7000
+                    );
+                }
+            }
+        }
+    }
+
+    async function resumePendingJobs() {
+        if (_isProcessing || _isLoginPage()) return;
+        const allJobs = await getAllJobs();
+        const runningJobs = allJobs.filter(j => j && j.status === 'running' && Array.isArray(j.remainingItems) && j.remainingItems.length > 0);
+        if (runningJobs.length === 0) {
+            // Tetap kirim state job selesai terbaru agar UI widget sinkron
+            _emitJobsChanged(allJobs.map(_summarizeJob));
+            return;
+        }
+
+        if (!_acquireRunnerLock()) {
+            // Tab lain sedang menjalankan job — pantau saja agar jika tab tsb ditutup kita langsung ambil alih
+            _emitJobsChanged(allJobs.map(_summarizeJob));
+            if (!_pollTimer) {
+                _pollTimer = setInterval(async () => {
+                    const jobsNow = await getAllJobs();
+                    const stillRunning = jobsNow.some(j => j && j.status === 'running' && j.remainingItems && j.remainingItems.length > 0);
+                    if (!stillRunning) {
+                        clearInterval(_pollTimer);
+                        _pollTimer = null;
+                        _emitJobsChanged(jobsNow.map(_summarizeJob));
+                        return;
+                    }
+                    if (_acquireRunnerLock()) {
+                        clearInterval(_pollTimer);
+                        _pollTimer = null;
+                        resumePendingJobs();
+                    }
+                }, 2500);
+            }
+            return;
+        }
+
+        _isProcessing = true;
+        _heartbeatTimer = setInterval(_refreshRunnerLock, HEARTBEAT_MS);
+
+        try {
+            const ready = await _waitForFirebaseReady(8000);
+            if (!ready) {
+                return;
+            }
+            // Jalankan secara berurutan (FIFO: tertua dulu)
+            while (true) {
+                const jobsNow = await getAllJobs();
+                const nextJob = jobsNow
+                    .filter(j => j && j.status === 'running' && Array.isArray(j.remainingItems) && j.remainingItems.length > 0)
+                    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0];
+                if (!nextJob) break;
+                await _runJob(nextJob);
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+            }
+        } finally {
+            _isProcessing = false;
+            if (_heartbeatTimer) {
+                clearInterval(_heartbeatTimer);
+                _heartbeatTimer = null;
+            }
+            _releaseRunnerLock();
+        }
+    }
+
+    async function startExcelImportJob(rows = [], options = {}) {
+        if (!Array.isArray(rows) || rows.length === 0) {
+            throw new Error('Tidak ada data Excel untuk disinkronkan.');
+        }
+        // Bersihkan _rawRow agar hemat memori IndexedDB & 100% cloneable
+        const cleanRows = rows.map(r => {
+            if (!r || typeof r !== 'object') return r;
+            const copy = { ...r };
+            delete copy._rawRow;
+            return copy;
+        });
+
+        const fileName = options.fileName || 'File Excel';
+        const job = {
+            id: `JOB-IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            type: 'EXCEL_IMPORT',
+            label: `Upload Excel: ${fileName}`,
+            status: 'running',
+            total: cleanRows.length,
+            processed: 0,
+            successCount: 0,
+            errorCount: 0,
+            remainingItems: cleanRows,
+            failedItems: [],
+            errors: [],
+            options: {
+                upsert: options.upsert !== false,
+                fileName
+            },
+            operator: (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || 'Operator',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            finishedAt: null
+        };
+
+        await _putJob(job);
+        await _broadcastState();
+        try { if (_channel) _channel.postMessage({ type: 'kick' }); } catch (_) { }
+        resumePendingJobs();
+        return _summarizeJob(job);
+    }
+
+    async function startBulkDeleteJob(kodeList = [], options = {}) {
+        const cleanCodes = Array.from(new Set(
+            (Array.isArray(kodeList) ? kodeList : [])
+                .map(k => String(k || '').trim())
+                .filter(Boolean)
+        ));
+        if (cleanCodes.length === 0) {
+            throw new Error('Tidak ada Kode Tugas yang dipilih untuk dihapus.');
+        }
+
+        const isReturn = Boolean(options.isReturn);
+        const label = options.label || (
+            cleanCodes.length === 1
+                ? `Hapus ${isReturn ? 'Balikan' : 'Armada'}: ${cleanCodes[0]}`
+                : `Hapus Massal ${isReturn ? 'SLA Balikan' : 'Armada'} (${cleanCodes.length} data)`
+        );
+
+        const job = {
+            id: `JOB-DELETE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            type: 'BULK_DELETE',
+            label,
+            status: 'running',
+            total: cleanCodes.length,
+            processed: 0,
+            successCount: 0,
+            errorCount: 0,
+            remainingItems: cleanCodes,
+            failedItems: [],
+            sampleCodes: cleanCodes.slice(0, 5),
+            errors: [],
+            options: { isReturn },
+            operator: (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || 'Supervisor',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            finishedAt: null
+        };
+
+        await _putJob(job);
+        await _broadcastState();
+        try { if (_channel) _channel.postMessage({ type: 'kick' }); } catch (_) { }
+        resumePendingJobs();
+        return _summarizeJob(job);
+    }
+
+    async function cancelJob(jobId) {
+        if (!jobId) return;
+        _cancelledIds.add(jobId);
+        const job = await _getJob(jobId);
+        if (job && job.status === 'running') {
+            job.status = 'cancelled';
+            job.finishedAt = Date.now();
+            await _putJob(job);
+        }
+        try { if (_channel) _channel.postMessage({ type: 'cancel', jobId }); } catch (_) { }
+        await _broadcastState();
+    }
+
+    async function retryFailedJob(jobId) {
+        const job = await _getJob(jobId);
+        if (!job || !Array.isArray(job.failedItems) || job.failedItems.length === 0) return null;
+        const retryItems = job.failedItems.slice();
+        job.remainingItems = retryItems;
+        job.failedItems = [];
+        job.errors = [];
+        job.total = retryItems.length;
+        job.processed = 0;
+        job.successCount = 0;
+        job.errorCount = 0;
+        job.status = 'running';
+        job.finishedAt = null;
+        _cancelledIds.delete(job.id);
+        await _putJob(job);
+        await _broadcastState();
+        resumePendingJobs();
+        return _summarizeJob(job);
+    }
+
+    async function dismissJob(jobId) {
+        if (!jobId) return;
+        await _deleteJob(jobId);
+        await _broadcastState();
+    }
+
+    async function getJobSummaries() {
+        const jobs = await getAllJobs();
+        // Bersihkan otomatis job selesai yang sudah berumur > 1 jam agar dock tidak penuh riwayat lama
+        const now = Date.now();
+        const activeList = [];
+        for (const j of jobs) {
+            if (j && j.status !== 'running' && j.finishedAt && (now - j.finishedAt) > 3600000) {
+                _deleteJob(j.id).catch(() => { });
+            } else if (j) {
+                activeList.push(_summarizeJob(j));
+            }
+        }
+        return activeList;
+    }
+
+    // Lepaskan runner lock secara sinkron saat pindah menu / tutup halaman agar halaman tujuan langsung melanjutkannya tanpa jeda!
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const handleUnloadRelease = () => {
+            _releaseRunnerLock();
+        };
+        window.addEventListener('pagehide', handleUnloadRelease);
+        window.addEventListener('beforeunload', handleUnloadRelease);
+        window.addEventListener('online', () => {
+            resumePendingJobs();
+        });
+    }
+
+    return {
+        startExcelImportJob,
+        startBulkDeleteJob,
+        resumePendingJobs,
+        cancelJob,
+        retryFailedJob,
+        dismissJob,
+        getJobSummaries,
+        _debugGetAllJobs: getAllJobs
+    };
+})();
+
+window.JNTBackgroundJobs = JNTBackgroundJobs;
 
 // Network State & Auto-Retry Listeners
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -7693,13 +9440,28 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     });
 }
 
-// Initialize retry sync when DOM is loaded (Auto-seeding DISABLED to prevent deleted data from reappearing)
+// Initialize retry sync, global Route SLA master_trips live sync & resume pending Cross-Page Background Jobs on EVERY page load
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => {
-            // Disabled automatic seed on DOM load to respect manual Firebase Console document deletions
-            // JNTFirebaseService.seedInitialDataIfEmpty();
             JNTFirebaseService.retrySyncPending();
-        }, 500);
+            if (window.JNTBackgroundJobs) {
+                window.JNTBackgroundJobs.resumePendingJobs();
+            }
+            // ⚡ KUOTA OPTIMIZATION: Sinkronisasi ringan 1x .get() (TTL 15 menit, 0 onSnapshot listener!) untuk Pengaturan SLA Rute
+            const pathname = (typeof window !== 'undefined' && window.location) ? String(window.location.pathname || '').toLowerCase() : '';
+            const isLoginPg = pathname.endsWith('/index.html') || pathname === '/' || pathname === '';
+            if (!isLoginPg && typeof JNTFirebaseService.syncRouteSLAOverridesFromCloud === 'function') {
+                JNTFirebaseService.syncRouteSLAOverridesFromCloud(false);
+            }
+        }, 250);
+    });
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (ev) => {
+        if (ev && ev.key === JNTFirebaseService._ROUTE_SLA_STORAGE_KEY) {
+            window.dispatchEvent(new CustomEvent('jnt_route_sla_updated'));
+            window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { collection: 'master_trips' } }));
+        }
     });
 }

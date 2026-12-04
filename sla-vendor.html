@@ -17,10 +17,14 @@
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
         if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
         const _fs = localStorage.getItem('jnt_setting-font-size');
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
         const _den = localStorage.getItem('jnt_setting-density');
         if (_den) document.documentElement.classList.add('density-' + _den);
+        const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
+        const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
+        if (_normR) document.documentElement.setAttribute('data-jnt-role', _normR);
         document.addEventListener('DOMContentLoaded', function () {
             var uName = sessionStorage.getItem('jnt_active_username') || '';
             var uRole = sessionStorage.getItem('jnt_user_role') || '';
@@ -241,13 +245,12 @@
                             <span class="jnt-chip-date" id="sh-top-date-text">📅 —</span>
                             <span class="jnt-chip-clock" id="sh-top-clock-text">--:--:-- WIB</span>
                         </div>
-                        <div class="inc-user-chip" id="topbar-user-chip-btn">
-                            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
-                                alt="User Avatar" class="inc-avatar-img">
-                            <div class="inc-user-meta">
-                                <span class="inc-user-name"> <span class="inc-user-chevron">▾</span></span>
-                                <span class="inc-user-role"> </span>
-                            </div>
+                        <div class="inc-notif-bell" role="button" tabindex="0" aria-label="Buka Pusat Notifikasi" title="Pusat Notifikasi">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                            </svg>
+                            <span class="inc-bell-badge jnt-badge-zero">0</span>
                         </div>
                     </div>
                 </header>
@@ -441,26 +444,54 @@
                         </div>
                     </div>
 
+                    <!-- Bulk Action Bar Outbound (Blok 1-per-1 / Blok Semua: Copas Kode Tugas & Hapus Massal) -->
+                    <div id="sla-outbound-bulk-bar" class="bulk-action-bar hidden">
+                        <div class="bulk-action-left">
+                            <span class="bulk-count-pill">✓ <span id="sla-outbound-bulk-count">0</span> Kode Tugas dipilih</span>
+                            <button type="button" id="sla-outbound-select-all-filtered" class="bulk-select-all-filtered-btn hidden"
+                                onclick="window.selectAllFilteredSLA('outbound')">Pilih semua data</button>
+                            <span style="font-size:11.5px; opacity:0.8;">Tips: tahan <strong>Shift + Klik</strong> untuk blok berurutan</span>
+                        </div>
+                        <div class="bulk-action-right">
+                            <button type="button" class="btn-bulk-copy" onclick="window.copySelectedSLACodes('outbound')"
+                                title="Salin seluruh Kode Tugas yang diblok ke clipboard">
+                                📋 Salin Kode Tugas
+                            </button>
+                            <button type="button" id="btn-bulk-del-outbound" class="btn-bulk-delete"
+                                onclick="window.bulkDeleteSLASelected('outbound')"
+                                title="Hapus seluruh data yang diblok">
+                                🗑️ Hapus Terpilih
+                            </button>
+                            <button type="button" class="btn-bulk-cancel" onclick="window.clearSLASelection('outbound')">
+                                ✕ Batal
+                            </button>
+                        </div>
+                    </div>
+
                     <div class="inc-table-scroll">
                         <table class="sla-enterprise-table" id="table-sla-outbound">
                             <thead>
                                 <tr>
+                                    <th class="th-check-col">
+                                        <input type="checkbox" class="bulk-select-all-checkbox" id="chk-select-all-sla-outbound"
+                                            title="Pilih semua di halaman ini" aria-label="Pilih semua data di halaman ini">
+                                    </th>
                                     <th style="width: 45px; text-align: center;">No</th>
-                                    <th>Kode Tugas</th>
-                                    <th style="text-align: center;">TLC / RUTE</th>
-                                    <th>Plat Nomor</th>
-                                    <th>Vendor</th>
-                                    <th>Driver 1 & 2</th>
-                                    <th>Jam Berangkat</th>
-                                    <th>Target SLA (H)</th>
-                                    <th>Target SLA Sampai</th>
-                                    <th>Jam Sampai (Aktual)</th>
-                                    <th>Jumlah AWB</th>
-                                    <th>Durasi / Countdown</th>
-                                    <th>Telat SLA</th>
-                                    <th>Alasan</th>
-                                    <th>Input By</th>
-                                    <th>Status SLA</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="kodeTugas">Kode Tugas</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="rute" style="text-align: center;">TLC / RUTE</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="platNomor">Plat Nomor</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="vendor">Vendor</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="driver">Driver 1 & 2</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="jamBerangkat">Jam Berangkat</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="targetHours">Target SLA (H)</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="targetArrival">Target SLA Sampai</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="jamSampaiAktual">Jam Sampai (Aktual)</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="totalAwb">Jumlah AWB</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="countdown">Durasi / Countdown</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="lateMinutes">Telat SLA</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="alasan">Alasan</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="inputBy">Input By</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="statusSla">Status SLA</th>
                                     <th class="text-center">Aksi</th>
                                 </tr>
                             </thead>
@@ -522,19 +553,55 @@
                         </div>
                     </div>
 
+                    <!-- Bulk Action Bar Return (Blok 1-per-1 / Blok Semua: Copas Kode Balikan & Hapus Massal) -->
+                    <div id="sla-return-bulk-bar" class="bulk-action-bar hidden">
+                        <div class="bulk-action-left">
+                            <span class="bulk-count-pill">✓ <span id="sla-return-bulk-count">0</span> Kode Balikan dipilih</span>
+                            <button type="button" id="sla-return-select-all-filtered" class="bulk-select-all-filtered-btn hidden"
+                                onclick="window.selectAllFilteredSLA('return')">Pilih semua data</button>
+                            <span style="font-size:11.5px; opacity:0.8;">Tips: tahan <strong>Shift + Klik</strong> untuk blok berurutan</span>
+                        </div>
+                        <div class="bulk-action-right">
+                            <button type="button" class="btn-bulk-copy" onclick="window.copySelectedSLACodes('return')"
+                                title="Salin seluruh Kode Balikan yang diblok ke clipboard">
+                                📋 Salin Kode Tugas
+                            </button>
+                            <button type="button" id="btn-bulk-del-return" class="btn-bulk-delete"
+                                onclick="window.bulkDeleteSLASelected('return')"
+                                title="Hapus seluruh data balikan yang diblok">
+                                🗑️ Hapus Terpilih
+                            </button>
+                            <button type="button" class="btn-bulk-cancel" onclick="window.clearSLASelection('return')">
+                                ✕ Batal
+                            </button>
+                        </div>
+                    </div>
+
                     <div class="inc-table-scroll">
                         <table class="sla-enterprise-table" id="table-sla-return">
                             <thead>
                                 <tr>
+                                    <th class="th-check-col">
+                                        <input type="checkbox" class="bulk-select-all-checkbox" id="chk-select-all-sla-return"
+                                            title="Pilih semua di halaman ini" aria-label="Pilih semua data balikan di halaman ini">
+                                    </th>
                                     <th style="width: 45px; text-align: center;">No</th>
-                                    <th>Kode Balikan</th>
-                                    <th>Kode Asal</th>
-                                    <th>Berangkat Gateway</th>
-                                    <th>Sampai JKT999</th>
-                                    <th>Target SLA</th>
-                                    <th>Durasi Balikan</th>
-                                    <th>Total Telat</th>
-                                    <th>Alasan</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="kodeBalikan">Kode Balikan</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="kodeAsal">Kode Asal</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="rute" style="text-align: center;">TLC / RUTE</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="platNomor">Plat Nomor</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="vendor">Vendor</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="driver">Driver 1 &amp; 2</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="jamBerangkatGateway">Berangkat Gateway</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="targetSLABalikanHours">Target SLA (H)</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="targetArrival">Target SLA Sampai</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="jamSampaiJKT999">Sampai JKT999</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="totalAwb">Jumlah AWB</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="countdown">Durasi / Countdown</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="totalTelatMinutes">Telat SLA</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="alasan">Alasan</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="inputBy">Input By</th>
+                                    <th class="th-sortable" data-sort-table="return" data-sort-key="statusSla">Status SLA</th>
                                     <th class="text-center">Aksi</th>
                                 </tr>
                             </thead>
@@ -689,12 +756,6 @@
                         <option value="LMG CDD">LMG CDD &mdash; JAKARTA - LAMONGAN (Target 19.5 Jam)</option>
                         <option value="BTN CDD">BTN CDD &mdash; JAKARTA - BANTEN (Target 2.5 Jam)</option>
                         <option value="BTN FUSO">BTN FUSO &mdash; JAKARTA - BANTEN (Target 3.0 Jam)</option>
-                        <option value="TKG KONTAINER">TKG KONTAINER &mdash; JAKARTA - LAMPUNG (Target 13.0 Jam)</option>
-                        <option value="PLM KONTAINER">PLM KONTAINER &mdash; JAKARTA - PALEMBANG (Target 19.75 Jam)
-                        </option>
-                        <option value="SUB KONTAINER">SUB KONTAINER &mdash; JAKARTA - SURABAYA (Target 20.0 Jam)
-                        </option>
-                        <option value="MDN KONTAINER">MDN KONTAINER &mdash; JAKARTA - MADIUN (Target 20.0 Jam)</option>
                         <option value="CIM CDD">CIM CDD &mdash; JAKARTA - CIMAHI (Target 4.5 Jam)</option>
                         <option value="CIM FUSO">CIM FUSO &mdash; JAKARTA - CIMAHI (Target 5.5 Jam)</option>
                     </datalist>
@@ -1430,17 +1491,26 @@
         function updateSLAReturnKPIs(list) {
             let onTime = 0, late = 0, transit = 0;
             list.forEach(function (i) {
-                const hasSampai = Boolean(i.jamSampaiJKT999 && i.jamSampaiJKT999 !== '-' && i.jamSampaiJKT999.trim() !== '');
-                const lateMin = Number(i.totalTelatMinutes) || 0;
+                const rawArr = i.jamSampaiJKT999 || i.jamSampaiAktual || '';
+                const hasSampai = Boolean(rawArr && rawArr !== '-' && rawArr.trim() !== '');
+                const dep = i.jamBerangkatGateway || i.jamBerangkat || '';
+                const targetH = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
+                    ? JNTFirebaseService.resolveEffectiveReturnSLAHours(i)
+                    : (Number(i.targetSLABalikanHours) || 16);
                 if (hasSampai) {
-                    if (lateMin > 0) late++;
-                    else onTime++;
+                    if (window.SLACountdownEngine && dep) {
+                        const state = window.SLACountdownEngine.calculateSLAState(dep, targetH, rawArr);
+                        if (state && state.isOverdue) late++;
+                        else onTime++;
+                    } else {
+                        const lateMin = Number(i.totalTelatMinutes) || 0;
+                        if (lateMin > 0) late++;
+                        else onTime++;
+                    }
                 } else {
-                    if (window.SLACountdownEngine) {
-                        const dep = i.jamBerangkatGateway || i.jamBerangkat || '';
-                        const targetH = Number(i.targetSLABalikanHours) || 16;
-                        const state = window.SLACountdownEngine.calculateSLAState(dep, targetH, i.jamSampaiJKT999);
-                        if (state.isOverdue) late++;
+                    if (window.SLACountdownEngine && dep) {
+                        const state = window.SLACountdownEngine.calculateSLAState(dep, targetH, '');
+                        if (state && state.isOverdue) late++;
                         else transit++;
                     } else {
                         transit++;
@@ -1507,21 +1577,21 @@
             if (!vStr) return 'J&T';
             var v = String(vStr).trim();
             var match = v.match(/\(([^)]+)\)/);
-            if (match && match[1]) return match[1].trim();
+            if (match && match[1]) return match[1].trim().toUpperCase();
 
             var u = v.toUpperCase();
-            if (u.includes('SERIKAT') || u.includes('SERYU')) return 'SERYU';
-            if (u.includes('ASIA PASIFIK') || u.includes('APL')) return 'APL';
-            if (u.includes('KENCANA') || u.includes('KLS')) return 'KLS';
-            if (u.includes('JET TRANSPORT') || u.includes('JTS')) return 'JTS';
-            if (u.includes('CHIJUN')) return 'CHIJUN';
-            if (u.includes('PESONA') || u.includes('PAL')) return 'PAL';
-            if (u.includes('ANUGERAH') || u.includes(' AB')) return 'AB';
-            if (u.includes('SOLUSI TRANSPORTASI') || u === 'SOLUSI' || u.includes('(SOLUSI)')) return 'SOLUSI';
-            if (u.includes('REYA')) return 'REYA';
-            if (u.includes('SOLUSI DUNIA') || u.includes('SDE') || u.includes('(SDE)')) return 'SDE';
-            if (u.includes('MEDIA TRANS') || u.includes('MTI')) return 'MTI';
-            if (u === 'LNP' || u.includes('LNP')) return 'LNP';
+            if (u.includes('SERIKAT') || /\bSERYU\b/.test(u)) return 'SERYU';
+            if (u.includes('ASIA PASIFIK') || /\bAPL\b/.test(u)) return 'APL';
+            if (u.includes('KENCANA') || /\bKLS\b/.test(u)) return 'KLS';
+            if (u.includes('JET TRANSPORT') || /\bJTS\b/.test(u)) return 'JTS';
+            if (u.includes('CHIJUN') || u.includes('CHIUN') || u.includes('SMART FREIGHT')) return 'CHIJUN';
+            if (u.includes('PESONA') || /\bPAL\b/.test(u)) return 'PAL';
+            if (u.includes('ANUGERAH') || /\bAB\b/.test(u)) return 'AB';
+            if (u.includes('SOLUSI DUNIA') || /\bSDE\b/.test(u)) return 'SDE';
+            if (u.includes('SOLUSI TRANSPORTASI') || /\bPT\.?\s*SOLUSI\b/.test(u) || u === 'SOLUSI') return 'SOLUSI';
+            if (/\bREYA\b/.test(u)) return 'REYA';
+            if (u.includes('MEDIA TRANS') || /\bMTI\b/.test(u)) return 'MTI';
+            if (/\bLNP\b/.test(u)) return 'LNP';
             if (u.includes('FASTRANS')) return 'FASTRANS';
 
             return v.length <= 8 ? v.toUpperCase() : v.replace(/^(PT\.|PT|CV\.|CV)\s+/i, '').split(' ')[0].toUpperCase();
@@ -1637,12 +1707,12 @@
             var rawCombined = ((item.trip || '') + ' ' + (item.namaRute || '') + ' ' + (item.rute || '') + ' ' + (item.tlc || '') + ' ' + (item.layanan || '')).toUpperCase();
             var rawJenis = ((item.jenisMobil || '') + ' ' + (item.jenisArmada || '') + ' ' + (item.tipeKendaraan || '') + ' ' + (item.jenis || '') + ' ' + rawCombined).toUpperCase();
 
-            // 1. Tentukan jenis armada (CDD / KONTAINER / FUSO)
+            // 1. Tentukan jenis armada (CDD / FUSO — KONTAINER otomatis masuk FUSO)
             var fleetType = 'FUSO';
             if (rawJenis.includes('CDD') || rawJenis.includes('ENGKEL') || rawJenis.includes('BOX') || rawJenis.includes('SMALL')) {
                 fleetType = 'CDD';
             } else if (rawJenis.includes('KONTAINER') || rawJenis.includes('CONTAINER')) {
-                fleetType = 'KONTAINER';
+                fleetType = 'FUSO';
             } else {
                 fleetType = 'FUSO';
             }
@@ -1715,8 +1785,8 @@
 
             // 7. Format TLC: Kode 3 Huruf + Jenis Mobil (misal "SEG FUSO", "TKG FUSO", "SRG FUSO")
             var formattedTLC = cityCode + ' ' + fleetType;
-            var existingTLC = String(item.tlc || '').toUpperCase().trim();
-            if (existingTLC.includes('CDD') || existingTLC.includes('FUSO') || existingTLC.includes('KONTAINER')) {
+            var existingTLC = String(item.tlc || '').toUpperCase().trim().replace(/\b(KONTAINER|CONTAINER)\b/g, 'FUSO');
+            if (existingTLC.includes('CDD') || existingTLC.includes('FUSO')) {
                 var cleanTlcWord = existingTLC.split(/[\s\-_]+/)[0];
                 if (JNT_CITY_MAP[cleanTlcWord] || JNT_NAME_MAP[cleanTlcWord]) {
                     formattedTLC = existingTLC;
@@ -1753,7 +1823,20 @@
             var rawAwb = (i.totalAwb !== undefined && i.totalAwb !== null && i.totalAwb !== '' && i.totalAwb !== 0) ? i.totalAwb : (matchedInc ? matchedInc.totalAwb : null);
             var awbStr = (rawAwb !== null && rawAwb !== undefined && rawAwb !== '') ? Number(rawAwb).toLocaleString('id-ID') : '-';
 
-            var lateMin = i.lateMinutes || 0;
+            var cleanArrival = (i.jamSampaiAktual && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(i.jamSampaiAktual).trim())) ? i.jamSampaiAktual.trim() : '';
+            var lateMin = Number(i.lateMinutes) || 0;
+            try {
+                if (window.SLACountdownEngine && departureStr && departureStr !== '-') {
+                    var depDt = window.SLACountdownEngine.parseTimestamp(departureStr);
+                    var targetDt = window.SLACountdownEngine.calculateTargetTimestamp(departureStr, targetHours);
+                    var arrDt = cleanArrival ? window.SLACountdownEngine.parseTimestamp(cleanArrival) : null;
+                    if (depDt && targetDt && arrDt) {
+                        lateMin = Math.max(0, Math.round((arrDt.getTime() - targetDt.getTime()) / 60000));
+                    } else if (depDt && targetDt && !cleanArrival) {
+                        lateMin = Math.max(0, Math.round((Date.now() - targetDt.getTime()) / 60000));
+                    }
+                }
+            } catch (_) { }
             var lateStr = lateMin > 0 ? Math.floor(lateMin / 60) + 'h ' + (lateMin % 60) + 'm' : '00:00';
 
             var fmt = formatRuteAndTLC(i);
@@ -1761,7 +1844,6 @@
             var safeOutKodeJs = String(i.kodeTugas || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
             var fotoSampai = i.fotoSampai || (matchedInc && matchedInc.fotoSampai) || '';
             var hasFotoOut = Boolean(fotoSampai || i.hasFotoSampai || (matchedInc && matchedInc.hasFotoSampai));
-            var cleanArrival = (i.jamSampaiAktual && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(i.jamSampaiAktual).trim())) ? i.jamSampaiAktual.trim() : '';
             var isDoneOut = Boolean(cleanArrival || i.statusPerjalanan === 'COMPLETED' || i.status === 'SUDAH SELESAI' || i.statusSla === 'COMPLETED');
 
             var arrivalDisplay = formatDateTimeHierarchy(cleanArrival);
@@ -1775,7 +1857,15 @@
                 ? '<button type="button" class="btn-sla-action btn-sla-info" onclick="window.openSLAInfoModal(\'' + safeOutKodeJs + '\', false)" title="Lihat Detail Data &amp; Foto Bukti Sampai">&#8505;&#65039; Info</button>'
                 : '';
 
-            return '<td style="text-align:center; font-weight:700; color:#64748B;">' + (rowNum || 1) + '</td>' +
+            var safeOutKodeAttr = String(i.kodeTugas || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            var isOutChecked = Boolean(window._slaBulkSelected && window._slaBulkSelected.outbound && window._slaBulkSelected.outbound.has(i.kodeTugas || ''));
+
+            var targetDisplayStr = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.formatHoursToHHMM)
+                ? JNTFirebaseService.formatHoursToHHMM(targetHours)
+                : (Number(targetHours).toFixed(2).replace(/\.?0+$/, '') + 'h');
+
+            return '<td class="td-check-col"><input type="checkbox" class="bulk-row-checkbox" data-bulk-table="outbound" data-kode="' + safeOutKodeAttr + '"' + (isOutChecked ? ' checked' : '') + ' aria-label="Pilih ' + safeOutKodeAttr + '"></td>' +
+                '<td style="text-align:center; font-weight:700; color:#64748B;">' + (rowNum || 1) + '</td>' +
                 '<td><span class="kode-tugas-mono">' + (i.kodeTugas || '-') + '</span></td>' +
                 '<td style="text-align:center; min-width:115px;">' +
                 '<div style="font-weight:700;font-size:12px;color:#2563EB;">' + (fmt.formattedTLC || '-') + '</div>' +
@@ -1785,7 +1875,7 @@
                 '<td><span style="font-size:11px; font-weight:800; color:#38BDF8;">' + formatVendorShort(i.vendor) + '</span></td>' +
                 '<td style="font-size:11px;">' + fullDriverStr + '</td>' +
                 '<td>' + formatDateTimeHierarchy(i.jamBerangkat) + '</td>' +
-                '<td><span class="sla-target-badge">' + targetHours + 'h Target</span></td>' +
+                '<td><span class="sla-target-badge">' + targetDisplayStr + ' Target</span></td>' +
                 '<td><strong style="color:#2563EB;">' + targetArrivalStr + '</strong></td>' +
                 '<td>' + arrivalDisplay + '</td>' +
                 '<td><strong>' + awbStr + '</strong></td>' +
@@ -1796,25 +1886,99 @@
                 '<td style="text-align:center;"><div class="mon-status-cell"><span class="sla-live-status"></span></div></td>' +
                 '<td class="text-center"><div class="sla-action-buttons">' +
                 infoActionBtn +
-                '<button class="btn-sla-action btn-edit" onclick="openUpdateOutboundModal(\'' + safeOutKodeJs + '\')" title="Update Kedatangan / Selesaikan Perjalanan">&#9999;&#65039;</button>' +
-                '<button class="btn-sla-action btn-delete" onclick="openDeleteOutboundModal(\'' + safeOutKodeJs + '\')" title="Hapus">&#128465;&#65039;</button>' +
+                ((!window.jntGetRolePermissions || window.jntGetRolePermissions().canWriteSLA)
+                    ? '<button class="btn-sla-action btn-edit" onclick="openUpdateOutboundModal(\'' + safeOutKodeJs + '\')" title="Update Kedatangan / Selesaikan Perjalanan">&#9999;&#65039;</button>'
+                    : '') +
+                ((!window.jntGetRolePermissions || window.jntGetRolePermissions().canDeleteOperational)
+                    ? '<button class="btn-sla-action btn-delete" onclick="openDeleteOutboundModal(\'' + safeOutKodeJs + '\')" title="Hapus">&#128465;&#65039;</button>'
+                    : '') +
                 '</div></td>';
         }
 
+        function enrichReturnItemWithOrigin(i) {
+            if (!i) return {};
+            var kodeAsal = i.kodeTugasAsal || i.kodeAsal || '';
+            var matchedOut = (window._slaOutboundMap && kodeAsal) ? window._slaOutboundMap.get(kodeAsal) : null;
+            var matchedInc = (window._slaIncomingMap && kodeAsal) ? window._slaIncomingMap.get(kodeAsal) : null;
+            return {
+                trip: i.trip || (matchedOut && matchedOut.trip) || (matchedInc && matchedInc.trip) || '',
+                namaRute: i.namaRute || (matchedOut && matchedOut.namaRute) || (matchedInc && matchedInc.namaRute) || '',
+                tlc: i.tlc || (matchedOut && matchedOut.tlc) || (matchedInc && matchedInc.tlc) || '',
+                layanan: i.layanan || (matchedOut && matchedOut.layanan) || (matchedInc && matchedInc.layanan) || '',
+                jenisMobil: i.jenisMobil || (matchedOut && matchedOut.jenisMobil) || (matchedInc && matchedInc.jenisMobil) || '',
+                platNomor: i.platNomor || (matchedOut && matchedOut.platNomor) || (matchedInc && matchedInc.platNomor) || '-',
+                vendor: i.vendor || (matchedOut && matchedOut.vendor) || (matchedInc && matchedInc.vendor) || '',
+                driver1: i.driver1 || i.driver || (matchedOut && matchedOut.driver1) || (matchedInc && matchedInc.driver1) || '-',
+                driverPhone: i.driverPhone || (matchedOut && matchedOut.driverPhone) || (matchedInc && matchedInc.driverPhone) || '',
+                driver2: i.driver2 || (matchedOut && matchedOut.driver2) || (matchedInc && matchedInc.driver2) || '',
+                driver2Phone: i.driver2Phone || (matchedOut && matchedOut.driver2Phone) || (matchedInc && matchedInc.driver2Phone) || '',
+                totalAwb: (i.totalAwb !== undefined && i.totalAwb !== null && i.totalAwb !== '' && i.totalAwb !== 0)
+                    ? i.totalAwb
+                    : ((matchedOut && matchedOut.totalAwb) || (matchedInc && matchedInc.totalAwb) || null),
+                targetSLABalikanHours: i.targetSLABalikanHours || i.targetSLAHours || (matchedOut && matchedOut.targetSLAReturnHours) || (matchedInc && matchedInc.targetSLAReturnHours) || 16
+            };
+        }
+
         function buildReturnRowHTML(i, rowNum) {
-            var isLate = Number(i.totalTelatMinutes) > 0;
             var kodeBalikan = i.kodeTugasBalikan || i.kodeBalikan || i.kodeTugas || '-';
             var safeRetKodeJs = String(kodeBalikan).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
             var kodeAsal = i.kodeTugasAsal || i.kodeAsal || '-';
+            var originMeta = enrichReturnItemWithOrigin(i);
+            var mergedForSla = Object.assign({}, originMeta, i);
+
             var fotoSampai = i.fotoSampai || '';
             var hasFotoRet = Boolean(fotoSampai || i.hasFotoSampai);
-            var hasSampai = Boolean((i.jamSampaiJKT999 && i.jamSampaiJKT999 !== '-') || (i.jamSampaiAktual && i.jamSampaiAktual !== '-') || i.statusBalikan === 'SUDAH SELESAI' || i.statusPerjalanan === 'COMPLETED');
 
+            var rawDep = i.jamBerangkatGateway || i.jamBerangkat || '';
             var rawArr = i.jamSampaiJKT999 || i.jamSampaiAktual || '';
-            var arrivalDisplay = rawArr && rawArr !== '-'
-                ? ((typeof window.jntFormatDateTime === 'function' ? window.jntFormatDateTime(rawArr) : rawArr) || rawArr)
+            var cleanRetArr = (rawArr && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(rawArr).trim()))
+                ? String(rawArr).trim()
+                : '';
+            var hasSampai = Boolean(cleanRetArr || i.statusBalikan === 'SUDAH SELESAI' || i.statusPerjalanan === 'COMPLETED' || i.statusSla === 'COMPLETED');
+
+            var retTargetHours = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
+                ? JNTFirebaseService.resolveEffectiveReturnSLAHours(mergedForSla)
+                : (originMeta.targetSLABalikanHours || 16);
+            var retTargetLabel = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.formatHoursToHHMM)
+                ? JNTFirebaseService.formatHoursToHHMM(retTargetHours)
+                : (Number(retTargetHours).toFixed(2).replace(/\.?0+$/, '') + 'h');
+
+            var targetArrivalStr = '-';
+            try {
+                if (window.SLACountdownEngine && rawDep && rawDep !== '-') {
+                    var targetDate = window.SLACountdownEngine.calculateTargetTimestamp(rawDep, retTargetHours);
+                    if (targetDate) targetArrivalStr = window.SLACountdownEngine.formatTimeOnly(targetDate);
+                }
+            } catch (err) {
+                targetArrivalStr = '-';
+            }
+
+            var fullDriverStr = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.formatDriverDisplay)
+                ? JNTFirebaseService.formatDriverDisplay(originMeta.driver1, originMeta.driverPhone, originMeta.driver2, originMeta.driver2Phone)
+                : ((originMeta.driver1 || '-') + (originMeta.driverPhone ? '<br><small style="color:#38BDF8;">📞 ' + originMeta.driverPhone + '</small>' : '') + (originMeta.driver2 ? '<br><small style="color:#94A3B8;">Cad: ' + originMeta.driver2 + (originMeta.driver2Phone ? ' (' + originMeta.driver2Phone + ')' : '') + '</small>' : ''));
+
+            var awbStr = (originMeta.totalAwb !== null && originMeta.totalAwb !== undefined && originMeta.totalAwb !== '')
+                ? Number(originMeta.totalAwb).toLocaleString('id-ID')
                 : '-';
-            if (hasFotoRet && hasSampai) {
+
+            var dynLateMin = Number(i.totalTelatMinutes) || 0;
+            try {
+                if (window.SLACountdownEngine && rawDep && rawDep !== '-') {
+                    var depRetDt = window.SLACountdownEngine.parseTimestamp(rawDep);
+                    var targetRetDt = window.SLACountdownEngine.calculateTargetTimestamp(rawDep, retTargetHours);
+                    var arrRetDt = cleanRetArr ? window.SLACountdownEngine.parseTimestamp(cleanRetArr) : null;
+                    if (depRetDt && targetRetDt && arrRetDt) {
+                        dynLateMin = Math.max(0, Math.round((arrRetDt.getTime() - targetRetDt.getTime()) / 60000));
+                    } else if (depRetDt && targetRetDt && !cleanRetArr) {
+                        dynLateMin = Math.max(0, Math.round((Date.now() - targetRetDt.getTime()) / 60000));
+                    }
+                }
+            } catch (_) { }
+            var lateStr = dynLateMin > 0 ? Math.floor(dynLateMin / 60) + 'h ' + (dynLateMin % 60) + 'm' : '00:00';
+
+            var fmt = formatRuteAndTLC(mergedForSla);
+            var arrivalDisplay = formatDateTimeHierarchy(cleanRetArr);
+            if (hasFotoRet && cleanRetArr) {
                 arrivalDisplay += '<div style="margin-top:4px;">' +
                     '<button type="button" class="btn-view-photo" onclick="window.previewSLAFotoByKode(\'' + safeRetKodeJs + '\', true)" title="Lihat Foto Bukti Sampai">&#128247; Foto Bukti</button>' +
                     '</div>';
@@ -1824,33 +1988,39 @@
                 ? '<button type="button" class="btn-sla-action btn-sla-info" onclick="window.openSLAInfoModal(\'' + safeRetKodeJs + '\', true)" title="Lihat Detail Data &amp; Foto Bukti Sampai">&#8505;&#65039; Info</button>'
                 : '';
 
-            var lateDisplay = hasSampai
-                ? '<strong style="color:' + (isLate ? '#DC2626' : '#16A34A') + ';">' + formatDuration(i.totalTelatMinutes) + '</strong>'
-                : '<span style="color:#94A3B8; font-size:11px;">Dalam Perjalanan</span>';
+            var safeRetKodeAttr = String(kodeBalikan).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            var isRetChecked = Boolean(window._slaBulkSelected && window._slaBulkSelected.return && window._slaBulkSelected.return.has(kodeBalikan));
 
-            var durasiDisplay = hasSampai
-                ? formatDuration(i.durasiBalikanMinutes)
-                : '<span style="color:#2563EB; font-size:11px; font-weight:700;">ON PROGRESS</span>';
-
-            var rawDep = i.jamBerangkatGateway || i.jamBerangkat || '';
-            var depDisplay = rawDep && rawDep !== '-'
-                ? ((typeof window.jntFormatDateTime === 'function' ? window.jntFormatDateTime(rawDep) : rawDep) || rawDep)
-                : '-';
-
-            return '<td style="text-align:center; font-weight:700; color:#64748B;">' + (rowNum || 1) + '</td>' +
-                '<td><strong style="color:#2563EB; font-family:monospace; font-size:12.5px;">' + kodeBalikan + '</strong></td>' +
+            return '<td class="td-check-col"><input type="checkbox" class="bulk-row-checkbox" data-bulk-table="return" data-kode="' + safeRetKodeAttr + '"' + (isRetChecked ? ' checked' : '') + ' aria-label="Pilih ' + safeRetKodeAttr + '"></td>' +
+                '<td style="text-align:center; font-weight:700; color:#64748B;">' + (rowNum || 1) + '</td>' +
+                '<td><span class="kode-tugas-mono" style="color:#2563EB;">' + kodeBalikan + '</span></td>' +
                 '<td><span style="font-family:monospace; font-weight:600; color:#94A3B8;">' + kodeAsal + '</span></td>' +
-                '<td>' + depDisplay + '</td>' +
+                '<td style="text-align:center; min-width:115px;">' +
+                '<div style="font-weight:700;font-size:12px;color:#2563EB;">' + (fmt.formattedTLC || '-') + '</div>' +
+                '<div style="margin-top:3px;"><span class="sla-trip-pill" style="font-size:10.5px;">' + (fmt.ruteName || '-') + '</span></div>' +
+                '</td>' +
+                '<td><strong>' + (originMeta.platNomor || '-') + '</strong></td>' +
+                '<td><span style="font-size:11px; font-weight:800; color:#38BDF8;">' + formatVendorShort(originMeta.vendor) + '</span></td>' +
+                '<td style="font-size:11px;">' + fullDriverStr + '</td>' +
+                '<td>' + formatDateTimeHierarchy(rawDep) + '</td>' +
+                '<td><span class="sla-target-badge">' + retTargetLabel + ' Target</span></td>' +
+                '<td><strong style="color:#2563EB;">' + targetArrivalStr + '</strong></td>' +
                 '<td>' + arrivalDisplay + '</td>' +
-                '<td><strong>' + (i.targetSLABalikanHours || 16) + ' Jam</strong></td>' +
-                '<td><strong>' + durasiDisplay + '</strong></td>' +
-                '<td>' + lateDisplay + '</td>' +
-                '<td>' + (i.alasan || 'Lancar') + '</td>' +
+                '<td><strong>' + awbStr + '</strong></td>' +
+                '<td><span class="sla-live-countdown">--:--:--</span></td>' +
+                '<td><strong style="color:' + (dynLateMin > 0 ? '#DC2626' : '#16A34A') + ';">' + lateStr + '</strong></td>' +
+                '<td>' + (i.alasan || '-') + '</td>' +
+                '<td><span style="font-size:10.5px; color:#94A3B8;">' + (i.inputBy || 'Operator') + '</span></td>' +
+                '<td style="text-align:center;"><div class="mon-status-cell"><span class="sla-live-status"></span></div></td>' +
                 '<td class="text-center"><div class="sla-action-buttons">' +
                 infoReturnActionBtn +
-                '<button class="btn-sla-action btn-edit" onclick="openUpdateReturnModal(\'' + safeRetKodeJs + '\')" title="Update Kedatangan / Selesaikan Perjalanan">&#9999;&#65039;</button>' +
+                ((!window.jntGetRolePermissions || window.jntGetRolePermissions().canWriteSLA)
+                    ? '<button class="btn-sla-action btn-edit" onclick="openUpdateReturnModal(\'' + safeRetKodeJs + '\')" title="Update Kedatangan / Selesaikan Perjalanan">&#9999;&#65039;</button>'
+                    : '') +
                 '<a href="monitoring.html?tab=return" class="btn-sla-action btn-sla-return-mon" title="Pantau di Monitoring 4 Jam">&#9201;&#65039;</a>' +
-                '<button class="btn-sla-action btn-delete" onclick="openDeleteReturnModal(\'' + safeRetKodeJs + '\')" title="Hapus">&#128465;&#65039;</button>' +
+                ((!window.jntGetRolePermissions || window.jntGetRolePermissions().canDeleteOperational)
+                    ? '<button class="btn-sla-action btn-delete" onclick="openDeleteReturnModal(\'' + safeRetKodeJs + '\')" title="Hapus">&#128465;&#65039;</button>'
+                    : '') +
                 '</div></td>';
         }
 
@@ -1875,12 +2045,10 @@
         function isVendorMatch(itemVendor, filterKey) {
             if (!filterKey || filterKey === 'ALL') return true;
             if (!itemVendor) return false;
-            var shortV = formatVendorShort(itemVendor);
-            if (shortV === filterKey) return true;
-            if ((filterKey === 'KLS' || filterKey === 'KENCANA') && (shortV === 'KLS' || shortV === 'KENCANA')) return true;
-            var uItem = String(itemVendor).toUpperCase();
-            var uKey = String(filterKey).toUpperCase();
-            if (uItem.includes(uKey)) return true;
+            var uKey = String(filterKey).toUpperCase().trim();
+            var shortV = formatVendorShort(itemVendor).toUpperCase();
+            if (shortV === uKey) return true;
+            if ((uKey === 'KLS' || uKey === 'KENCANA') && (shortV === 'KLS' || shortV === 'KENCANA')) return true;
             return false;
         }
 
@@ -2040,14 +2208,272 @@
             }, 150);
         };
 
+        // ── COLUMN SORTING ENGINE (A-Z / Z-A) FOR SLA OUTBOUND & RETURN ──────
+        window._slaSortState = {
+            outbound: { key: null, dir: null },
+            return: { key: null, dir: null }
+        };
+
+        var SLA_SORT_SVG_HTML = '<span class="th-sort-icon" aria-hidden="true">' +
+            '<svg class="th-sort-svg" viewBox="0 0 10 14" width="10" height="14" focusable="false">' +
+            '<path class="sort-up" d="M5 1.5L9 5.5H1L5 1.5Z"></path>' +
+            '<path class="sort-down" d="M5 12.5L1 8.5H9L5 12.5Z"></path>' +
+            '</svg></span>';
+
+        function isSortValEmpty(v) {
+            if (v === null || v === undefined) return true;
+            if (typeof v === 'number') return isNaN(v);
+            var s = String(v).trim();
+            return s === '' || s === '-' || s === '—';
+        }
+
+        function compareSLASortValues(aObj, bObj, dir) {
+            var aEmpty = isSortValEmpty(aObj.val);
+            var bEmpty = isSortValEmpty(bObj.val);
+            if (aEmpty && bEmpty) return 0;
+            if (aEmpty) return 1;
+            if (bEmpty) return -1;
+
+            var cmp = 0;
+            if (aObj.type === 'number' || aObj.type === 'date') {
+                cmp = Number(aObj.val) - Number(bObj.val);
+            } else {
+                cmp = String(aObj.val).localeCompare(String(bObj.val), 'id', { numeric: true, sensitivity: 'base' });
+            }
+            return dir === 'desc' ? -cmp : cmp;
+        }
+
+        function getSLAOutboundSortValue(i, key) {
+            var targetHours = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours)
+                ? JNTFirebaseService.resolveEffectiveTargetSLAHours(i)
+                : (parseFloat(i.targetSLAHours) || 16);
+            var cleanArrival = (i.jamSampaiAktual && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(i.jamSampaiAktual).trim()))
+                ? String(i.jamSampaiAktual).trim() : '';
+
+            switch (key) {
+                case 'kodeTugas':
+                    return { val: i.kodeTugas || '', type: 'string' };
+                case 'rute': {
+                    var fmt = formatRuteAndTLC(i);
+                    return { val: ((fmt.formattedTLC || '') + ' ' + (fmt.ruteName || '')).trim(), type: 'string' };
+                }
+                case 'platNomor':
+                    return { val: i.platNomor || '', type: 'string' };
+                case 'vendor':
+                    return { val: formatVendorShort(i.vendor), type: 'string' };
+                case 'driver':
+                    return { val: ((i.driver1 || i.driver || '') + ' ' + (i.driver2 || '')).trim(), type: 'string' };
+                case 'jamBerangkat': {
+                    var dDep = parseCustomDate(i.jamBerangkat);
+                    return dDep ? { val: dDep.getTime(), type: 'date' } : { val: i.jamBerangkat || '', type: 'string' };
+                }
+                case 'targetHours':
+                    return { val: parseFloat(targetHours), type: 'number' };
+                case 'targetArrival': {
+                    if (window.SLACountdownEngine && i.jamBerangkat && i.jamBerangkat !== '-') {
+                        var tDt = window.SLACountdownEngine.calculateTargetTimestamp(i.jamBerangkat, targetHours);
+                        if (tDt) return { val: tDt.getTime(), type: 'date' };
+                    }
+                    return { val: null, type: 'date' };
+                }
+                case 'jamSampaiAktual': {
+                    var dArr = cleanArrival ? parseCustomDate(cleanArrival) : null;
+                    return dArr ? { val: dArr.getTime(), type: 'date' } : { val: cleanArrival || null, type: 'date' };
+                }
+                case 'totalAwb': {
+                    var matchedInc = (window._slaIncomingMap && i.kodeTugas) ? window._slaIncomingMap.get(i.kodeTugas) : null;
+                    var rawAwb = (i.totalAwb !== undefined && i.totalAwb !== null && i.totalAwb !== '' && i.totalAwb !== 0)
+                        ? i.totalAwb : (matchedInc ? matchedInc.totalAwb : null);
+                    var numAwb = (rawAwb !== null && rawAwb !== undefined && rawAwb !== '') ? Number(rawAwb) : NaN;
+                    return { val: numAwb, type: 'number' };
+                }
+                case 'countdown': {
+                    if (window.SLACountdownEngine && i.jamBerangkat && i.jamBerangkat !== '-') {
+                        var st = window.SLACountdownEngine.calculateSLAState(i.jamBerangkat, targetHours, cleanArrival || null);
+                        if (st && typeof st.remainingMs === 'number') {
+                            return { val: st.remainingMs, type: 'number' };
+                        }
+                    }
+                    return { val: null, type: 'number' };
+                }
+                case 'lateMinutes':
+                    return { val: Number(i.lateMinutes) || 0, type: 'number' };
+                case 'alasan':
+                    return { val: i.alasan || '', type: 'string' };
+                case 'inputBy':
+                    return { val: i.inputBy || 'Operator', type: 'string' };
+                case 'statusSla': {
+                    if (window.SLACountdownEngine && i.jamBerangkat && i.jamBerangkat !== '-') {
+                        var stObj = window.SLACountdownEngine.calculateSLAState(i.jamBerangkat, targetHours, cleanArrival || null);
+                        if (stObj && stObj.badgeText) return { val: stObj.badgeText, type: 'string' };
+                    }
+                    return { val: i.statusSla || i.status || '', type: 'string' };
+                }
+                default:
+                    return { val: '', type: 'string' };
+            }
+        }
+
+        function getSLAReturnSortValue(i, key) {
+            var originMeta = enrichReturnItemWithOrigin(i);
+            var mergedForSla = Object.assign({}, originMeta, i);
+            var rawDep = i.jamBerangkatGateway || i.jamBerangkat || '';
+            var rawArr = i.jamSampaiJKT999 || i.jamSampaiAktual || '';
+            var cleanRetArr = (rawArr && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(rawArr).trim()))
+                ? String(rawArr).trim()
+                : '';
+            var retTargetHours = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
+                ? JNTFirebaseService.resolveEffectiveReturnSLAHours(mergedForSla)
+                : (parseFloat(originMeta.targetSLABalikanHours) || 16);
+
+            switch (key) {
+                case 'kodeBalikan':
+                    return { val: i.kodeTugasBalikan || i.kodeBalikan || i.kodeTugas || '', type: 'string' };
+                case 'kodeAsal':
+                    return { val: i.kodeTugasAsal || i.kodeAsal || '', type: 'string' };
+                case 'rute': {
+                    var fmt = formatRuteAndTLC(mergedForSla);
+                    return { val: (fmt.formattedTLC || '') + ' ' + (fmt.ruteName || ''), type: 'string' };
+                }
+                case 'platNomor':
+                    return { val: originMeta.platNomor || '', type: 'string' };
+                case 'vendor':
+                    return { val: formatVendorShort(originMeta.vendor), type: 'string' };
+                case 'driver':
+                    return { val: originMeta.driver1 || '', type: 'string' };
+                case 'jamBerangkatGateway': {
+                    var dDep = parseCustomDate(rawDep);
+                    return dDep ? { val: dDep.getTime(), type: 'date' } : { val: rawDep, type: 'string' };
+                }
+                case 'targetSLABalikanHours':
+                    return { val: retTargetHours, type: 'number' };
+                case 'targetArrival': {
+                    if (window.SLACountdownEngine && rawDep && rawDep !== '-') {
+                        var tDt = window.SLACountdownEngine.calculateTargetTimestamp(rawDep, retTargetHours);
+                        if (tDt) return { val: tDt.getTime(), type: 'date' };
+                    }
+                    return { val: null, type: 'date' };
+                }
+                case 'jamSampaiJKT999': {
+                    var dArr = cleanRetArr ? parseCustomDate(cleanRetArr) : null;
+                    return dArr ? { val: dArr.getTime(), type: 'date' } : { val: null, type: 'date' };
+                }
+                case 'totalAwb':
+                    return { val: (originMeta.totalAwb !== null && originMeta.totalAwb !== undefined && originMeta.totalAwb !== '') ? Number(originMeta.totalAwb) : null, type: 'number' };
+                case 'countdown': {
+                    if (window.SLACountdownEngine && rawDep && rawDep !== '-') {
+                        var st = window.SLACountdownEngine.calculateSLAState(rawDep, retTargetHours, cleanRetArr || null);
+                        if (st && typeof st.remainingMs === 'number') return { val: st.remainingMs, type: 'number' };
+                    }
+                    return { val: null, type: 'number' };
+                }
+                case 'totalTelatMinutes': {
+                    var lateMin = Number(i.totalTelatMinutes) || 0;
+                    if (window.SLACountdownEngine && rawDep && rawDep !== '-') {
+                        var depDt = window.SLACountdownEngine.parseTimestamp(rawDep);
+                        var targetDt = window.SLACountdownEngine.calculateTargetTimestamp(rawDep, retTargetHours);
+                        var arrDt = cleanRetArr ? window.SLACountdownEngine.parseTimestamp(cleanRetArr) : null;
+                        if (depDt && targetDt && arrDt) {
+                            lateMin = Math.max(0, Math.round((arrDt.getTime() - targetDt.getTime()) / 60000));
+                        } else if (depDt && targetDt && !cleanRetArr) {
+                            lateMin = Math.max(0, Math.round((Date.now() - targetDt.getTime()) / 60000));
+                        }
+                    }
+                    return { val: lateMin, type: 'number' };
+                }
+                case 'alasan':
+                    return { val: i.alasan || '', type: 'string' };
+                case 'inputBy':
+                    return { val: i.inputBy || 'Operator', type: 'string' };
+                case 'statusSla': {
+                    if (window.SLACountdownEngine && rawDep && rawDep !== '-') {
+                        var stObj = window.SLACountdownEngine.calculateSLAState(rawDep, retTargetHours, cleanRetArr || null);
+                        if (stObj && stObj.badgeText) return { val: stObj.badgeText, type: 'string' };
+                    }
+                    return { val: i.statusBalikan || i.statusSla || '', type: 'string' };
+                }
+                default:
+                    return { val: '', type: 'string' };
+            }
+        }
+
+        function updateSLASortIndicators() {
+            ['outbound', 'return'].forEach(function (tbl) {
+                var state = window._slaSortState[tbl];
+                document.querySelectorAll('th.th-sortable[data-sort-table="' + tbl + '"]').forEach(function (th) {
+                    var k = th.getAttribute('data-sort-key');
+                    th.classList.remove('is-sorted-asc', 'is-sorted-desc');
+                    if (state && state.key === k && state.dir === 'asc') {
+                        th.classList.add('is-sorted-asc');
+                        th.setAttribute('aria-sort', 'ascending');
+                        th.setAttribute('title', 'Diurutkan A–Z (Klik untuk Z–A)');
+                    } else if (state && state.key === k && state.dir === 'desc') {
+                        th.classList.add('is-sorted-desc');
+                        th.setAttribute('aria-sort', 'descending');
+                        th.setAttribute('title', 'Diurutkan Z–A (Klik untuk reset urutan)');
+                    } else {
+                        th.setAttribute('aria-sort', 'none');
+                        th.setAttribute('title', 'Urutkan A–Z / Z–A');
+                    }
+                });
+            });
+        }
+
+        window.toggleSLATableSort = function (tbl, key) {
+            if (!window._slaSortState[tbl]) return;
+            var cur = window._slaSortState[tbl];
+            if (cur.key !== key) {
+                cur.key = key;
+                cur.dir = 'asc';
+            } else if (cur.dir === 'asc') {
+                cur.dir = 'desc';
+            } else {
+                cur.key = null;
+                cur.dir = null;
+            }
+            updateSLASortIndicators();
+            renderFilteredSLATables(false);
+        };
+
+        function initSLASortableHeaders() {
+            document.querySelectorAll('#table-sla-outbound th.th-sortable, #table-sla-return th.th-sortable').forEach(function (th) {
+                if (th.dataset.sortBound === '1') return;
+                th.dataset.sortBound = '1';
+                var labelText = th.textContent.trim();
+                th.innerHTML = '<span class="th-sort-wrap"><span class="th-sort-label">' + labelText + '</span>' + SLA_SORT_SVG_HTML + '</span>';
+                th.setAttribute('tabindex', '0');
+                th.setAttribute('role', 'button');
+                th.setAttribute('aria-sort', 'none');
+                th.setAttribute('title', 'Urutkan A–Z / Z–A');
+
+                var tbl = th.getAttribute('data-sort-table');
+                var key = th.getAttribute('data-sort-key');
+                th.addEventListener('click', function () {
+                    window.toggleSLATableSort(tbl, key);
+                });
+                th.addEventListener('keydown', function (e) {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        window.toggleSLATableSort(tbl, key);
+                    }
+                });
+            });
+            updateSLASortIndicators();
+        }
+
         window.renderFilteredSLATables = function (keepPage = false) {
             try {
                 var cur = window._currentVendorFilter || 'ALL';
                 var outRaw = window._rawSLAOutbound || [];
                 var retRaw = window._rawSLAReturn || [];
 
-                // Pre-index Incoming O(1) map untuk menghindari O(N^2) lookup di dalam buildOutboundRowHTML
+                // Pre-index Incoming & Outbound O(1) map untuk menghindari O(N^2) lookup di row builders
                 window._slaIncomingMap = new Map();
+                window._slaOutboundMap = new Map();
+                for (var oIdx = 0; oIdx < outRaw.length; oIdx++) {
+                    var outItem = outRaw[oIdx];
+                    if (outItem && outItem.kodeTugas) window._slaOutboundMap.set(outItem.kodeTugas, outItem);
+                }
                 if (typeof JNTFirebaseService !== 'undefined') {
                     var incArr = JNTFirebaseService.getLocalStore('incoming') || [];
                     for (var idx = 0; idx < incArr.length; idx++) {
@@ -2101,10 +2527,11 @@
                         return rName === fLow || rName.includes(fLow) || tlc.includes(fLow) || rTrip.includes(fLow);
                     });
                     filteredRet = filteredRet.filter(function (i) {
-                        var fmt = formatRuteAndTLC(i);
+                        var merged = Object.assign({}, enrichReturnItemWithOrigin(i), i);
+                        var fmt = formatRuteAndTLC(merged);
                         var rName = (fmt.ruteName || '').toLowerCase();
                         var tlc = (fmt.formattedTLC || '').toLowerCase();
-                        var rTrip = (i.trip || i.namaRute || '').toLowerCase();
+                        var rTrip = (merged.trip || merged.namaRute || '').toLowerCase();
                         return rName === fLow || rName.includes(fLow) || tlc.includes(fLow) || rTrip.includes(fLow);
                     });
                 }
@@ -2119,8 +2546,10 @@
                         return st === filterStatus;
                     });
                     filteredRet = filteredRet.filter(function (i) {
-                        var hasArrived = i.jamSampaiJKT999 && i.jamSampaiJKT999 !== '-' && i.jamSampaiJKT999.trim() !== '';
+                        var rawRetArr = i.jamSampaiJKT999 || i.jamSampaiAktual || '';
+                        var hasArrived = rawRetArr && rawRetArr !== '-' && rawRetArr.trim() !== '';
                         var st = hasArrived ? 'IN' : 'OUT';
+                        if (i.statusSla === 'KENDALA' || i.statusBalikan === 'KENDALA' || (i.alasan && i.alasan.toLowerCase().includes('kendala'))) st = 'KENDALA';
                         return st === filterStatus;
                     });
                 }
@@ -2134,8 +2563,9 @@
                         return str.includes(filterSearch);
                     });
                     filteredRet = filteredRet.filter(function (i) {
-                        var fmt = formatRuteAndTLC(i);
-                        var str = ((i.kodeTugasBalikan || '') + ' ' + (i.kodeTugasAsal || '') + ' ' + (i.driver1 || '') + ' ' + (i.driverPhone || '') + ' ' + (fmt.ruteName || '') + ' ' + (fmt.formattedTLC || '') + ' ' + (i.alasan || '') + ' ' + (i.vendor || '')).toLowerCase();
+                        var merged = Object.assign({}, enrichReturnItemWithOrigin(i), i);
+                        var fmt = formatRuteAndTLC(merged);
+                        var str = ((i.kodeTugasBalikan || '') + ' ' + (i.kodeTugasAsal || '') + ' ' + (merged.platNomor || '') + ' ' + (merged.driver1 || '') + ' ' + (merged.driverPhone || '') + ' ' + (merged.driver2 || '') + ' ' + (merged.driver2Phone || '') + ' ' + (merged.trip || '') + ' ' + (merged.namaRute || '') + ' ' + (fmt.ruteName || '') + ' ' + (fmt.formattedTLC || '') + ' ' + (i.alasan || '') + ' ' + (merged.vendor || '')).toLowerCase();
                         return str.includes(filterSearch);
                     });
                 }
@@ -2145,6 +2575,30 @@
                     updateSLAReturnKPIs(filteredRet);
                 } else {
                     updateSLAOutboundKPIs(filteredOut);
+                }
+
+                // ── Column Sorting (A-Z / Z-A) ──
+                if (window._slaSortState && window._slaSortState.outbound && window._slaSortState.outbound.key && window._slaSortState.outbound.dir) {
+                    var outSortKey = window._slaSortState.outbound.key;
+                    var outSortDir = window._slaSortState.outbound.dir;
+                    filteredOut = filteredOut.slice().sort(function (a, b) {
+                        return compareSLASortValues(
+                            getSLAOutboundSortValue(a, outSortKey),
+                            getSLAOutboundSortValue(b, outSortKey),
+                            outSortDir
+                        );
+                    });
+                }
+                if (window._slaSortState && window._slaSortState.return && window._slaSortState.return.key && window._slaSortState.return.dir) {
+                    var retSortKey = window._slaSortState.return.key;
+                    var retSortDir = window._slaSortState.return.dir;
+                    filteredRet = filteredRet.slice().sort(function (a, b) {
+                        return compareSLASortValues(
+                            getSLAReturnSortValue(a, retSortKey),
+                            getSLAReturnSortValue(b, retSortKey),
+                            retSortDir
+                        );
+                    });
                 }
 
                 // ── Pagination Calculation ──
@@ -2198,10 +2652,13 @@
                 renderSLAPaginationControls('sla-return-pagination-controls', window._currentPageReturn, totalPagesRet, true);
 
                 // Populate Outbound Table
+                window._lastFilteredOutboundCodes = filteredOut.map(function (i) { return String(i.kodeTugas || i.id || '').trim(); }).filter(Boolean);
+                window._lastPageOutboundCodes = pageDataOut.map(function (i) { return String(i.kodeTugas || i.id || '').trim(); }).filter(Boolean);
+
                 var tbodyOut = document.querySelector('#table-sla-outbound tbody');
                 if (tbodyOut) {
                     if (filteredOut.length === 0) {
-                        tbodyOut.innerHTML = '<tr><td colspan="17" style="text-align:center; padding:36px; color:#94A3B8;">' +
+                        tbodyOut.innerHTML = '<tr><td colspan="18" style="text-align:center; padding:36px; color:#94A3B8;">' +
                             '<div style="font-size:32px; margin-bottom:8px;">🚚💨</div>' +
                             '<strong style="font-size:14px; color:#F1F5F9;">Tidak ada perjalanan armada yang cocok dengan filter.</strong><br>' +
                             '<span style="font-size:12px; color:#94A3B8;">Klik tombol &ldquo;Reset&rdquo; atau &ldquo;Input Keberangkatan&rdquo; untuk mencatat armada baru.</span>' +
@@ -2212,13 +2669,15 @@
                             function (i, idx) { return buildOutboundRowHTML(i, startOut + idx + 1); },
                             function (i) { 
                                 var cleanArr = (i.jamSampaiAktual && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(i.jamSampaiAktual).trim())) ? i.jamSampaiAktual.trim() : '';
-                                return { 'data-sla-departure': i.jamBerangkat || '', 'data-sla-hours': i.targetSLAHours || 16, 'data-sla-arrival': cleanArr }; 
+                                var effH = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours) ? JNTFirebaseService.resolveEffectiveTargetSLAHours(i) : (i.targetSLAHours || 16);
+                                return { 'data-sla-departure': i.jamBerangkat || '', 'data-sla-hours': effH, 'data-sla-arrival': cleanArr }; 
                             },
                             function (i, idx) {
                                 var fmt = formatRuteAndTLC(i);
                                 var hasPhotoFlag = (i.fotoSampai || i.hasFotoSampai) ? '1' : '0';
+                                var effH = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours) ? JNTFirebaseService.resolveEffectiveTargetSLAHours(i) : (i.targetSLAHours || 16);
                                 return (startOut + idx + 1) + '|' + (i.kodeTugas || '') + '|' + (fmt.formattedTLC || '') + '|' + (fmt.ruteName || '') + '|' +
-                                    (i.jamBerangkat || '') + '|' + (i.targetSLAHours || 16) + '|' + (i.jamSampaiAktual || '') + '|' +
+                                    (i.jamBerangkat || '') + '|' + effH + '|' + (i.jamSampaiAktual || '') + '|' +
                                     (i.totalAwb || '') + '|' + (i.statusSla || '') + '|' + (i.vendor || '') + '|' + (i.platNomor || '') + '|' +
                                     (i.driver1 || '') + '|' + (i.driverPhone || '') + '|' + (i.driver2 || '') + '|' + (i.driver2Phone || '') + '|' +
                                     hasPhotoFlag + '|' + (i.lokasiSampai || '');
@@ -2228,10 +2687,13 @@
                 }
 
             // Populate Return Table
+            window._lastFilteredReturnCodes = filteredRet.map(function (i) { return String(i.kodeTugasBalikan || i.kodeBalikan || i.kodeTugasAsal || i.id || '').trim(); }).filter(Boolean);
+            window._lastPageReturnCodes = pageDataRet.map(function (i) { return String(i.kodeTugasBalikan || i.kodeBalikan || i.kodeTugasAsal || i.id || '').trim(); }).filter(Boolean);
+
             var tbodyRet = document.querySelector('#table-sla-return tbody');
             if (tbodyRet) {
                 if (filteredRet.length === 0) {
-                    tbodyRet.innerHTML = '<tr><td colspan="10" style="text-align:center; padding:36px; color:#94A3B8;">' +
+                    tbodyRet.innerHTML = '<tr><td colspan="19" style="text-align:center; padding:36px; color:#94A3B8;">' +
                         '<div style="font-size:32px; margin-bottom:8px;">🔄</div>' +
                         '<strong style="font-size:14px; color:#F1F5F9;">Belum ada perjalanan balikan untuk sheet vendor ini.</strong><br>' +
                         '<span style="font-size:12px; color:#94A3B8;">Klik tombol &ldquo;Input Perjalanan Balikan&rdquo; untuk mencatat armada pulang ke JKT999.</span>' +
@@ -2240,26 +2702,50 @@
                     smartUpdateTbody(tbodyRet, pageDataRet,
                         function (i, idx) { return i.kodeTugasBalikan || i.kodeTugasAsal || i.id || ('ROW-' + idx); },
                         function (i, idx) { return buildReturnRowHTML(i, startRet + idx + 1); },
-                        null,
+                        function (i) {
+                            var mergedRet = Object.assign({}, enrichReturnItemWithOrigin(i), i);
+                            var cleanRetArr = ((i.jamSampaiJKT999 || i.jamSampaiAktual || '') && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(i.jamSampaiJKT999 || i.jamSampaiAktual || '').trim()))
+                                ? String(i.jamSampaiJKT999 || i.jamSampaiAktual).trim()
+                                : '';
+                            var effRetH = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
+                                ? JNTFirebaseService.resolveEffectiveReturnSLAHours(mergedRet)
+                                : (mergedRet.targetSLABalikanHours || 16);
+                            return {
+                                'data-sla-departure': i.jamBerangkatGateway || i.jamBerangkat || '',
+                                'data-sla-hours': effRetH,
+                                'data-sla-arrival': cleanRetArr
+                            };
+                        },
                         function (i, idx) {
+                            var mergedRet = Object.assign({}, enrichReturnItemWithOrigin(i), i);
+                            var fmt = formatRuteAndTLC(mergedRet);
                             var hasPhotoFlag = (i.fotoSampai || i.hasFotoSampai) ? '1' : '0';
+                            var effRetH = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
+                                ? JNTFirebaseService.resolveEffectiveReturnSLAHours(mergedRet)
+                                : (mergedRet.targetSLABalikanHours || 16);
                             return (startRet + idx + 1) + '|' + (i.kodeTugasBalikan || '') + '|' + (i.kodeTugasAsal || '') + '|' +
-                                (i.jamBerangkatGateway || '') + '|' + (i.jamSampaiJKT999 || '') + '|' +
-                                (i.totalAwb || '') + '|' + (i.statusBalikan || '') + '|' + (i.alasan || '') + '|' +
-                                (i.driver1 || '') + '|' + (i.driverPhone || '') + '|' +
-                                hasPhotoFlag + '|' + (i.lokasiSampai || '');
+                                (fmt.formattedTLC || '') + '|' + (fmt.ruteName || '') + '|' +
+                                (mergedRet.platNomor || '') + '|' + (mergedRet.vendor || '') + '|' +
+                                (i.jamBerangkatGateway || i.jamBerangkat || '') + '|' + effRetH + '|' + (i.jamSampaiJKT999 || i.jamSampaiAktual || '') + '|' +
+                                (mergedRet.totalAwb || '') + '|' + (i.statusBalikan || '') + '|' + (i.statusSla || '') + '|' + (i.alasan || '') + '|' +
+                                (mergedRet.driver1 || '') + '|' + (mergedRet.driverPhone || '') + '|' + (mergedRet.driver2 || '') + '|' + (mergedRet.driver2Phone || '') + '|' +
+                                (i.inputBy || '') + '|' + hasPhotoFlag + '|' + (i.lokasiSampai || '');
                         }
                     );
                 }
             }
 
-            // Populate Rute select dynamically (nama Rute asli, bukan kode TLC)
+            // Populate Rute select dynamically (gabungan rute Berangkat & Balikan)
             var ruteSelect = document.getElementById('filter-sla-rute');
             if (ruteSelect) {
                 var curRuteVal = ruteSelect.value;
                 var ruteSet = new Set();
                 outRaw.forEach(function (i) {
                     var fmt = formatRuteAndTLC(i);
+                    if (fmt.ruteName && fmt.ruteName !== '-') ruteSet.add(fmt.ruteName);
+                });
+                retRaw.forEach(function (i) {
+                    var fmt = formatRuteAndTLC(Object.assign({}, enrichReturnItemWithOrigin(i), i));
                     if (fmt.ruteName && fmt.ruteName !== '-') ruteSet.add(fmt.ruteName);
                 });
                 var existingOptions = Array.from(ruteSelect.options).map(function (o) { return o.value; });
@@ -2327,11 +2813,251 @@
             }
 
             if (window.SLACountdownEngine) window.SLACountdownEngine.tick();
+            if (typeof window.syncSLABulkSelectionUI === 'function') window.syncSLABulkSelectionUI();
             if (typeof window.updateSLATableStickyFreeze === 'function') window.updateSLATableStickyFreeze();
         } catch (err) {
             console.error('[SLA Render Error]', err);
         }
     };
+
+        // ── BULK SELECTION ENGINE (BLOK 1-PER-1 / BLOK SEMUA: COPAS KODE TUGAS & HAPUS MASSAL) ──
+        window._slaBulkSelected = {
+            outbound: new Set(),
+            return: new Set()
+        };
+        window._slaLastCheckedKode = { outbound: null, return: null };
+
+        function copyTextToClipboardSafe(text) {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).catch(function () {
+                    return fallbackCopyText(text);
+                });
+            }
+            return Promise.resolve(fallbackCopyText(text));
+        }
+
+        function fallbackCopyText(text) {
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.top = '-9999px';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); } catch (_) { }
+            document.body.removeChild(ta);
+        }
+
+        window.syncSLABulkSelectionUI = function () {
+            ['outbound', 'return'].forEach(function (tbl) {
+                var set = window._slaBulkSelected[tbl];
+                var filteredCodes = (tbl === 'outbound' ? window._lastFilteredOutboundCodes : window._lastFilteredReturnCodes) || [];
+                var pageCodes = (tbl === 'outbound' ? window._lastPageOutboundCodes : window._lastPageReturnCodes) || [];
+
+                // Buang pilihan yang sudah tidak ada di daftar filter saat ini
+                var validSet = new Set(filteredCodes);
+                set.forEach(function (k) {
+                    if (!validSet.has(k)) set.delete(k);
+                });
+
+                var tableId = tbl === 'outbound' ? '#table-sla-outbound' : '#table-sla-return';
+                var tbody = document.querySelector(tableId + ' tbody');
+                if (tbody) {
+                    tbody.querySelectorAll('tr[data-row-key]').forEach(function (tr) {
+                        var cb = tr.querySelector('.bulk-row-checkbox');
+                        var k = cb ? cb.getAttribute('data-kode') : tr.getAttribute('data-row-key');
+                        var checked = Boolean(k && set.has(k));
+                        if (cb && cb.checked !== checked) cb.checked = checked;
+                        tr.classList.toggle('is-row-selected', checked);
+                    });
+                }
+
+                // Update Header "Select All" checkbox state (checked / indeterminate)
+                var hdrChk = document.getElementById(tbl === 'outbound' ? 'chk-select-all-sla-outbound' : 'chk-select-all-sla-return');
+                if (hdrChk) {
+                    var selectedOnPage = pageCodes.filter(function (k) { return set.has(k); }).length;
+                    hdrChk.checked = pageCodes.length > 0 && selectedOnPage === pageCodes.length;
+                    hdrChk.indeterminate = selectedOnPage > 0 && selectedOnPage < pageCodes.length;
+                }
+
+                // Update Bulk Action Bar
+                var bar = document.getElementById(tbl === 'outbound' ? 'sla-outbound-bulk-bar' : 'sla-return-bulk-bar');
+                var countEl = document.getElementById(tbl === 'outbound' ? 'sla-outbound-bulk-count' : 'sla-return-bulk-count');
+                var selAllBtn = document.getElementById(tbl === 'outbound' ? 'sla-outbound-select-all-filtered' : 'sla-return-select-all-filtered');
+                if (countEl) countEl.textContent = set.size;
+                if (bar) bar.classList.toggle('hidden', set.size === 0);
+
+                if (selAllBtn) {
+                    if (set.size > 0 && filteredCodes.length > set.size) {
+                        selAllBtn.textContent = 'Pilih semua ' + filteredCodes.length + ' data hasil filter';
+                        selAllBtn.classList.remove('hidden');
+                    } else {
+                        selAllBtn.classList.add('hidden');
+                    }
+                }
+            });
+        };
+
+        window.selectAllFilteredSLA = function (tbl) {
+            var set = window._slaBulkSelected[tbl];
+            var filteredCodes = (tbl === 'outbound' ? window._lastFilteredOutboundCodes : window._lastFilteredReturnCodes) || [];
+            filteredCodes.forEach(function (k) { set.add(k); });
+            window.syncSLABulkSelectionUI();
+        };
+
+        window.clearSLASelection = function (tbl) {
+            if (window._slaBulkSelected[tbl]) window._slaBulkSelected[tbl].clear();
+            window._slaLastCheckedKode[tbl] = null;
+            window.syncSLABulkSelectionUI();
+        };
+
+        window.copySelectedSLACodes = async function (tbl) {
+            var set = window._slaBulkSelected[tbl];
+            if (!set || set.size === 0) return;
+            var filteredCodes = (tbl === 'outbound' ? window._lastFilteredOutboundCodes : window._lastFilteredReturnCodes) || [];
+            // Pertahankan urutan tampilan tabel (termasuk hasil sortir A-Z / Z-A)
+            var orderedCodes = filteredCodes.filter(function (k) { return set.has(k); });
+            if (orderedCodes.length === 0) orderedCodes = Array.from(set);
+            var text = orderedCodes.join('\n');
+            await copyTextToClipboardSafe(text);
+            if (typeof window.showToastNotification === 'function') {
+                window.showToastNotification('📋 KODE TUGAS DISALIN', orderedCodes.length + ' Kode Tugas berhasil disalin ke clipboard (siap paste ke Excel / WA).', 'success');
+            } else {
+                alert('✅ ' + orderedCodes.length + ' Kode Tugas berhasil disalin ke clipboard!');
+            }
+        };
+
+        window.bulkDeleteSLASelected = async function (tbl) {
+            var set = window._slaBulkSelected[tbl];
+            if (!set || set.size === 0) return;
+
+            var role = (sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim();
+            var allowedRoles = ['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR'];
+            if (allowedRoles.indexOf(role) === -1) {
+                alert('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT yang dapat menghapus data perjalanan.');
+                return;
+            }
+
+            var isReturn = (tbl === 'return');
+            var filteredCodes = (isReturn ? window._lastFilteredReturnCodes : window._lastFilteredOutboundCodes) || [];
+            var codesToDelete = filteredCodes.filter(function (k) { return set.has(k); });
+            if (codesToDelete.length === 0) codesToDelete = Array.from(set);
+
+            var previewSample = codesToDelete.slice(0, 5).join('\n• ');
+            var moreTxt = codesToDelete.length > 5 ? '\n... dan ' + (codesToDelete.length - 5) + ' kode tugas lainnya' : '';
+            var confirmMsg = '⚠️ HAPUS MASSAL (' + codesToDelete.length + ' DATA)\n\n' +
+                'Apakah Anda yakin ingin menghapus ' + codesToDelete.length + ' data ' + (isReturn ? 'SLA Balikan' : 'SLA & Monitoring 4 Jam') + ' berikut?\n\n• ' +
+                previewSample + moreTxt + '\n\nTindakan ini tidak dapat dibatalkan.';
+
+            if (!confirm(confirmMsg)) return;
+
+            var delBtn = document.getElementById(isReturn ? 'btn-bulk-del-return' : 'btn-bulk-del-outbound');
+            var origLabel = delBtn ? delBtn.innerHTML : '';
+            if (delBtn) {
+                delBtn.disabled = true;
+                delBtn.innerHTML = '⏳ Menghapus (0/' + codesToDelete.length + ')...';
+            }
+
+            try {
+                if (window.JNTBackgroundJobs && typeof window.JNTBackgroundJobs.startBulkDeleteJob === 'function') {
+                    await window.JNTBackgroundJobs.startBulkDeleteJob(codesToDelete, {
+                        isReturn: isReturn,
+                        label: 'Hapus Massal ' + (isReturn ? 'SLA Balikan' : 'SLA Armada') + ' (' + codesToDelete.length + ' data)'
+                    });
+                    set.clear();
+                    window._slaLastCheckedKode[tbl] = null;
+                    window.syncSLABulkSelectionUI();
+                    if (typeof window.showToastNotification === 'function') {
+                        window.showToastNotification(
+                            '🗑️ HAPUS MASSAL BERJALAN DI LATAR BELAKANG',
+                            codesToDelete.length + ' data sedang dihapus. Anda aman pindah menu, proses tetap berlanjut sampai 100%.',
+                            'info',
+                            5000
+                        );
+                    }
+                } else {
+                    var res = await JNTFirebaseService.deleteTripsBatchCascade(codesToDelete, isReturn, function (p) {
+                        if (delBtn) delBtn.innerHTML = '⏳ Menghapus (' + p.processed + '/' + p.total + ')...';
+                    });
+                    set.clear();
+                    window._slaLastCheckedKode[tbl] = null;
+                    window._rawSLAOutbound = JNTFirebaseService.getLocalStore('sla_outbound') || [];
+                    window._rawSLAReturn = JNTFirebaseService.getLocalStore('sla_return') || [];
+                    renderVendorTabs();
+                    renderFilteredSLATables(true);
+                    if (typeof window.showToastNotification === 'function') {
+                        window.showToastNotification(
+                            '🗑️ HAPUS MASSAL SELESAI',
+                            res.deletedCount + ' data berhasil dihapus' + (res.errorCount > 0 ? ' (' + res.errorCount + ' gagal).' : '.'),
+                            res.errorCount > 0 ? 'warning' : 'success'
+                        );
+                    }
+                }
+            } catch (err) {
+                alert('❌ Gagal menghapus data terpilih: ' + (err.message || err));
+            } finally {
+                if (delBtn) {
+                    delBtn.disabled = false;
+                    delBtn.innerHTML = origLabel || '🗑️ Hapus Terpilih';
+                }
+            }
+        };
+
+        (function initSLABulkSelectionListeners() {
+            ['outbound', 'return'].forEach(function (tbl) {
+                var tableId = tbl === 'outbound' ? 'table-sla-outbound' : 'table-sla-return';
+                var hdrId = tbl === 'outbound' ? 'chk-select-all-sla-outbound' : 'chk-select-all-sla-return';
+                var tblEl = document.getElementById(tableId);
+                var hdrEl = document.getElementById(hdrId);
+
+                if (hdrEl) {
+                    hdrEl.addEventListener('change', function () {
+                        var pageCodes = (tbl === 'outbound' ? window._lastPageOutboundCodes : window._lastPageReturnCodes) || [];
+                        var set = window._slaBulkSelected[tbl];
+                        if (hdrEl.checked) {
+                            pageCodes.forEach(function (k) { set.add(k); });
+                        } else {
+                            pageCodes.forEach(function (k) { set.delete(k); });
+                        }
+                        window.syncSLABulkSelectionUI();
+                    });
+                }
+
+                if (tblEl) {
+                    tblEl.addEventListener('click', function (e) {
+                        var cb = e.target && e.target.closest ? e.target.closest('.bulk-row-checkbox') : null;
+                        if (!cb) return;
+                        e.stopPropagation();
+                        var kode = cb.getAttribute('data-kode');
+                        if (!kode) return;
+                        var set = window._slaBulkSelected[tbl];
+                        var pageCodes = (tbl === 'outbound' ? window._lastPageOutboundCodes : window._lastPageReturnCodes) || [];
+
+                        if (e.shiftKey && window._slaLastCheckedKode[tbl]) {
+                            var startIdx = pageCodes.indexOf(window._slaLastCheckedKode[tbl]);
+                            var endIdx = pageCodes.indexOf(kode);
+                            if (startIdx !== -1 && endIdx !== -1) {
+                                var lo = Math.min(startIdx, endIdx);
+                                var hi = Math.max(startIdx, endIdx);
+                                for (var idx = lo; idx <= hi; idx++) {
+                                    if (cb.checked) set.add(pageCodes[idx]);
+                                    else set.delete(pageCodes[idx]);
+                                }
+                            } else {
+                                if (cb.checked) set.add(kode);
+                                else set.delete(kode);
+                            }
+                        } else {
+                            if (cb.checked) set.add(kode);
+                            else set.delete(kode);
+                        }
+                        window._slaLastCheckedKode[tbl] = kode;
+                        window.syncSLABulkSelectionUI();
+                    });
+                }
+            });
+        })();
 
         // ── SLA PAGINATION LOGIC (Identik dengan Shift Management & Monitoring 4H) ──
         window._currentPageOutbound = 1;
@@ -2398,9 +3124,16 @@
             var fSrch = document.getElementById('filter-sla-search');
             if (fSrch) fSrch.value = '';
             window._currentVendorFilter = 'ALL';
+            if (window._slaSortState) {
+                window._slaSortState.outbound = { key: null, dir: null };
+                window._slaSortState.return = { key: null, dir: null };
+                updateSLASortIndicators();
+            }
             renderVendorTabs();
             renderFilteredSLATables();
         };
+
+        initSLASortableHeaders();
 
         // ── IMMEDIATE INITIAL RENDER (0ms latency for sheet vendor tabs) ──
         try {
@@ -2416,6 +3149,27 @@
 
         // ── SUBSCRIPTIONS & EVENT HANDLERS ────────────────────────────────────
         function initSLAPage() {
+            // Baca URL query params (?tab=return&kodeTugas=...) dari klik notifikasi atau link Monitoring
+            try {
+                var urlParams = new URLSearchParams(window.location.search || '');
+                var qTab = (urlParams.get('tab') || '').toLowerCase();
+                var qKode = (urlParams.get('kodeTugas') || '').trim();
+                if (qKode) {
+                    var searchInputEl = document.getElementById('filter-sla-search');
+                    if (searchInputEl) searchInputEl.value = qKode;
+                }
+                if (qTab === 'return') {
+                    window._currentSlaTab = 'return';
+                    document.querySelectorAll('.sla-tab-btn').forEach(b => b.classList.remove('active'));
+                    var retBtn = document.getElementById('tab-btn-sla-return');
+                    if (retBtn) retBtn.classList.add('active');
+                    var secOut = document.getElementById('section-sla-outbound');
+                    var secRet = document.getElementById('section-sla-return');
+                    if (secOut) secOut.classList.add('hidden');
+                    if (secRet) secRet.classList.remove('hidden');
+                }
+            } catch (_) { }
+
             if (typeof JNTFirebaseService !== 'undefined') {
                 window._rawSLAOutbound = window._rawSLAOutbound || JNTFirebaseService.getLocalStore('sla_outbound') || [];
                 window._rawSLAReturn = window._rawSLAReturn || JNTFirebaseService.getLocalStore('sla_return') || [];
@@ -3000,8 +3754,13 @@
                 var d1 = item.driver1 || incData.driver1 || '-';
                 var d2 = item.driver2 || incData.driver2 || '';
                 setText('sla-info-driver', d2 ? (d1 + ' / Cad: ' + d2) : d1);
-                var slaH = isReturn ? (item.targetSLABalikanHours || 16) : (item.targetSLAHours || 16);
-                setText('sla-info-sla', slaH + ' Jam (' + (isReturn ? 'Armada Balikan' : 'Armada Berangkat') + ')');
+                var slaH = isReturn
+                    ? ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours) ? JNTFirebaseService.resolveEffectiveReturnSLAHours(item) : (item.targetSLABalikanHours || 16))
+                    : ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours) ? JNTFirebaseService.resolveEffectiveTargetSLAHours(item) : (item.targetSLAHours || 16));
+                var slaHLabel = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.formatHoursToHHMM)
+                    ? JNTFirebaseService.formatHoursToHHMM(slaH)
+                    : (slaH + ' Jam');
+                setText('sla-info-sla', slaHLabel + ' (' + (isReturn ? 'Armada Balikan' : 'Armada Berangkat') + ')');
                 var rawBerangkatInfo = isReturn ? (item.jamBerangkatGateway || item.jamBerangkat || '') : (item.jamBerangkat || '');
                 var rawSampaiInfo = isReturn ? (item.jamSampaiJKT999 || item.jamSampaiAktual || '') : (item.jamSampaiAktual || '');
                 setText('sla-info-berangkat', rawBerangkatInfo ? (window.jntFormatDateTime ? window.jntFormatDateTime(rawBerangkatInfo) : rawBerangkatInfo) : '-');
@@ -3175,21 +3934,34 @@
             var btnDelete = document.getElementById('btn-confirm-delete-sla-submit');
             if (btnDelete) btnDelete.addEventListener('click', async function () {
                 if (!pendingDeleteKodeTugas) return;
+                var targetKode = pendingDeleteKodeTugas;
+                var isRet = pendingDeleteIsReturn;
+                document.getElementById('modal-confirm-delete-sla').classList.add('hidden');
                 try {
-                    if (pendingDeleteIsReturn) {
-                        await JNTFirebaseService.deleteSLAReturn(pendingDeleteKodeTugas);
+                    if (window.JNTBackgroundJobs && typeof window.JNTBackgroundJobs.startBulkDeleteJob === 'function') {
+                        await window.JNTBackgroundJobs.startBulkDeleteJob([targetKode], {
+                            isReturn: isRet,
+                            label: 'Hapus ' + (isRet ? 'Balikan' : 'Armada') + ': ' + targetKode
+                        });
+                    } else if (isRet) {
+                        await JNTFirebaseService.deleteSLAReturn(targetKode);
                     } else {
-                        await JNTFirebaseService.deleteSLAOutbound(pendingDeleteKodeTugas);
+                        await JNTFirebaseService.deleteSLAOutbound(targetKode);
                     }
-                    document.getElementById('modal-confirm-delete-sla').classList.add('hidden');
                     window._rawSLAOutbound = JNTFirebaseService.getLocalStore('sla_outbound') || [];
                     window._rawSLAReturn = JNTFirebaseService.getLocalStore('sla_return') || [];
                     renderVendorTabs();
-                    renderFilteredSLATables();
-                    if (typeof window.showToastNotification === 'function') {
-                        window.showToastNotification('DELETED', 'Data ' + pendingDeleteKodeTugas + ' berhasil dihapus.', 'info');
-                    }
+                    renderFilteredSLATables(true);
                 } catch (err) { console.warn('Delete SLA error:', err.message); }
+            });
+
+            window.addEventListener('jnt_bg_jobs_updated', function () {
+                if (typeof JNTFirebaseService !== 'undefined') {
+                    window._rawSLAOutbound = JNTFirebaseService.getLocalStore('sla_outbound') || [];
+                    window._rawSLAReturn = JNTFirebaseService.getLocalStore('sla_return') || [];
+                    renderVendorTabs();
+                    renderFilteredSLATables(true);
+                }
             });
 
             // ── PHOTO & MODAL STATE FOR SLA RETURN ─────────────────────────────
@@ -3405,7 +4177,9 @@
                     var dSampai = parseCustomDate(jamSampaiAktualStr);
                     var durasiMin = 0;
                     if (dBerangkat && dSampai && dSampai > dBerangkat) durasiMin = Math.round((dSampai - dBerangkat) / 60000);
-                    var targetHours = incData.targetSLAOutboundHours || outData.targetSLAHours || 16;
+                    var targetHours = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours)
+                        ? JNTFirebaseService.resolveEffectiveTargetSLAHours({ ...incData, ...outData })
+                        : (incData.targetSLAOutboundHours || outData.targetSLAHours || 16);
                     var lateMin = Math.max(0, durasiMin - targetHours * 60);
                     var statusSla = lateMin > 0 ? 'LATE' : 'ON TIME';
                     var operatorName = sessionStorage.getItem('jnt_active_username') || 'Operator';
@@ -3662,7 +4436,9 @@
                     var dSamp = parseCustomDate(jamSampaiJKT999Str);
                     var durasiMin = 0;
                     if (dBerg && dSamp && dSamp > dBerg) durasiMin = Math.round((dSamp - dBerg) / 60000);
-                    var targetHours = retDoc.targetSLABalikanHours || retDoc.targetSLAHours || 16;
+                    var targetHours = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
+                        ? JNTFirebaseService.resolveEffectiveReturnSLAHours(retDoc)
+                        : (retDoc.targetSLABalikanHours || retDoc.targetSLAHours || 16);
                     var lateMin = Math.max(0, durasiMin - targetHours * 60);
                     var operatorName = sessionStorage.getItem('jnt_active_username') || 'Operator';
 
@@ -3731,62 +4507,109 @@
             initSLAPage();
         }
 
-        // ── EXPORT EXCEL RESMI J&T EXPRESS (26 COLUMNS FORMAT) ──────────────
+        // ── EXPORT EXCEL RESMI J&T EXPRESS (OUTBOUND & BALIKAN) ──────────────
         window.exportOfficialSLAExcel = async function () {
             try {
-                const list = (await JNTFirebaseService.getLocalStore('sla_outbound')) || [];
+                const isReturnTab = window._currentSlaTab === 'return';
+                const colName = isReturnTab ? 'sla_return' : 'sla_outbound';
+                const list = (await JNTFirebaseService.getLocalStore(colName)) || [];
                 if (list.length === 0) {
-                    alert('⚠️ Tidak ada data SLA Outbound untuk di-export.');
+                    alert(isReturnTab ? '⚠️ Tidak ada data SLA Balikan untuk di-export.' : '⚠️ Tidak ada data SLA Outbound untuk di-export.');
                     return;
                 }
 
-                const headers = [
-                    "TLC / Nama Rute", "KODE TUGAS", "TRIP", "INPUT BY", "Plat Nomor",
-                    "JAM BERANGKAT", "JAM AKTUAL SAMPAI", "JUMLAH AWB", "TARGET SLA (H)",
-                    "Sisa Waktu SLA", "Telat SLA", "KETERANGAN", "Estimasi/Status",
-                    "Jenis Mobil", "GPS", "TOTAL SLA (H)", "TARGET SLA SAMPAI",
-                    "LAYANAN", "ALASAN", "DRIVER 1", "DRIVER 2", "SLA ROUNDTRIP",
-                    "TOTAL SLA PP", "KET PP", "TOTAL LATE PP", "WILAYAH"
-                ];
+                const headers = isReturnTab
+                    ? [
+                        "TLC / Nama Rute", "KODE BALIKAN", "KODE ASAL", "TRIP", "INPUT BY", "Plat Nomor", "Vendor",
+                        "BERANGKAT GATEWAY", "SAMPAI JKT999", "JUMLAH AWB", "TARGET SLA BALIKAN (H)",
+                        "Telat SLA", "STATUS", "LAYANAN", "ALASAN", "DRIVER 1", "DRIVER 2", "WILAYAH"
+                    ]
+                    : [
+                        "TLC / Nama Rute", "KODE TUGAS", "TRIP", "INPUT BY", "Plat Nomor",
+                        "JAM BERANGKAT", "JAM AKTUAL SAMPAI", "JUMLAH AWB", "TARGET SLA (H)",
+                        "Sisa Waktu SLA", "Telat SLA", "KETERANGAN", "Estimasi/Status",
+                        "Jenis Mobil", "GPS", "TOTAL SLA (H)", "TARGET SLA SAMPAI",
+                        "LAYANAN", "ALASAN", "DRIVER 1", "DRIVER 2", "SLA ROUNDTRIP",
+                        "TOTAL SLA PP", "KET PP", "TOTAL LATE PP", "WILAYAH"
+                    ];
 
                 const csvRows = [headers.join(',')];
 
-                list.forEach(i => {
-                    const targetHours = i.targetSLAHours || 16;
-                    const lateMin = i.lateMinutes || 0;
+                list.forEach(rawItem => {
+                    const i = isReturnTab ? Object.assign({}, enrichReturnItemWithOrigin(rawItem), rawItem) : rawItem;
+                    const targetHours = isReturnTab
+                        ? ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
+                            ? JNTFirebaseService.resolveEffectiveReturnSLAHours(i)
+                            : (i.targetSLABalikanHours || 16))
+                        : ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours)
+                            ? JNTFirebaseService.resolveEffectiveTargetSLAHours(i)
+                            : (i.targetSLAHours || 16));
+                    const depVal = isReturnTab ? (i.jamBerangkatGateway || i.jamBerangkat || '-') : (i.jamBerangkat || '-');
+                    const arrVal = isReturnTab ? (i.jamSampaiJKT999 || i.jamSampaiAktual || '-') : (i.jamSampaiAktual || '-');
+                    const cleanArrVal = (arrVal && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(arrVal).trim())) ? String(arrVal).trim() : '';
+                    let lateMin = Number(isReturnTab ? i.totalTelatMinutes : i.lateMinutes) || 0;
+                    try {
+                        if (window.SLACountdownEngine && depVal && depVal !== '-') {
+                            const targetDt = window.SLACountdownEngine.calculateTargetTimestamp(depVal, targetHours);
+                            const arrDt = cleanArrVal ? window.SLACountdownEngine.parseTimestamp(cleanArrVal) : null;
+                            if (targetDt && arrDt) lateMin = Math.max(0, Math.round((arrDt.getTime() - targetDt.getTime()) / 60000));
+                            else if (targetDt && !cleanArrVal) lateMin = Math.max(0, Math.round((Date.now() - targetDt.getTime()) / 60000));
+                        }
+                    } catch (_) { }
                     const lateStr = lateMin > 0 ? Math.floor(lateMin / 60) + 'h ' + (lateMin % 60) + 'm' : '00:00';
                     const d1 = (i.driver1 || '-') + (i.driverPhone ? ' (' + i.driverPhone + ')' : '');
                     const d2 = (i.driver2 || '-') + (i.driver2Phone ? ' (' + i.driver2Phone + ')' : '');
 
                     const fmt = formatRuteAndTLC(i);
-                    const row = [
-                        `"${fmt.formattedTLC || i.tlc || 'HEAD OFFICE'}"`,
-                        `"${i.kodeTugas || '-'}"`,
-                        `"${fmt.ruteName || i.trip || '-'}"`,
-                        `"${i.inputBy || 'Operator'}"`,
-                        `"${i.platNomor || '-'}"`,
-                        `"${i.jamBerangkat || '-'}"`,
-                        `"${i.jamSampaiAktual || '-'}"`,
-                        `"${i.totalAwb || 0}"`,
-                        `"${targetHours}"`,
-                        `"00:00:00"`,
-                        `"${lateStr}"`,
-                        `"${i.statusSla || 'ON TIME'}"`,
-                        `"${i.jamSampaiAktual ? 'SELESAI' : 'SEDANG DIPROSES'}"`,
-                        `"${i.layanan || 'CDD'}"`,
-                        `"ONLINE"`,
-                        `"${targetHours}"`,
-                        `"${i.jamSampaiAktual || '-'}"`,
-                        `"${i.tripType || 'B2'}"`,
-                        `"${i.alasan || '-'}"`,
-                        `"${d1}"`,
-                        `"${d2}"`,
-                        `"YES"`,
-                        `"${i.targetSLAPP || (targetHours * 2)}"`,
-                        `"${lateMin > 0 ? 'LATE PP' : 'ON TIME PP'}"`,
-                        `"${lateStr}"`,
-                        `"${i.wilayah || 'JAWA'}"`
-                    ];
+                    const row = isReturnTab
+                        ? [
+                            `"${fmt.formattedTLC || i.tlc || 'HEAD OFFICE'}"`,
+                            `"${i.kodeTugasBalikan || i.kodeBalikan || i.kodeTugas || '-'}"`,
+                            `"${i.kodeTugasAsal || i.kodeAsal || '-'}"`,
+                            `"${fmt.ruteName || i.trip || '-'}"`,
+                            `"${i.inputBy || 'Operator'}"`,
+                            `"${i.platNomor || '-'}"`,
+                            `"${formatVendorShort(i.vendor)}"`,
+                            `"${depVal}"`,
+                            `"${cleanArrVal || '-'}"`,
+                            `"${i.totalAwb || 0}"`,
+                            `"${targetHours}"`,
+                            `"${lateStr}"`,
+                            `"${cleanArrVal ? (lateMin > 0 ? 'LATE' : 'ON TIME') : (lateMin > 0 ? 'OVERDUE' : 'ON PROGRESS')}"`,
+                            `"${i.layanan || i.jenisMobil || 'FUSO'}"`,
+                            `"${i.alasan || '-'}"`,
+                            `"${d1}"`,
+                            `"${d2}"`,
+                            `"${i.wilayah || 'JAWA'}"`
+                        ]
+                        : [
+                            `"${fmt.formattedTLC || i.tlc || 'HEAD OFFICE'}"`,
+                            `"${i.kodeTugas || '-'}"`,
+                            `"${fmt.ruteName || i.trip || '-'}"`,
+                            `"${i.inputBy || 'Operator'}"`,
+                            `"${i.platNomor || '-'}"`,
+                            `"${depVal}"`,
+                            `"${cleanArrVal || '-'}"`,
+                            `"${i.totalAwb || 0}"`,
+                            `"${targetHours}"`,
+                            `"00:00:00"`,
+                            `"${lateStr}"`,
+                            `"${cleanArrVal ? (lateMin > 0 ? 'LATE' : 'ON TIME') : (i.statusSla || 'ON PROGRESS')}"`,
+                            `"${cleanArrVal ? 'SELESAI' : 'SEDANG DIPROSES'}"`,
+                            `"${i.layanan || i.jenisMobil || 'FUSO'}"`,
+                            `"ONLINE"`,
+                            `"${targetHours}"`,
+                            `"${cleanArrVal || '-'}"`,
+                            `"${i.tripType || 'B2'}"`,
+                            `"${i.alasan || '-'}"`,
+                            `"${d1}"`,
+                            `"${d2}"`,
+                            `"YES"`,
+                            `"${(typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveRoundtripSLAHours) ? JNTFirebaseService.resolveEffectiveRoundtripSLAHours(i) : (i.targetSLAPP || (targetHours * 2))}"`,
+                            `"${lateMin > 0 ? 'LATE PP' : 'ON TIME PP'}"`,
+                            `"${lateStr}"`,
+                            `"${i.wilayah || 'JAWA'}"`
+                        ];
                     csvRows.push(row.join(','));
                 });
 
@@ -3795,7 +4618,8 @@
                 const link = document.createElement('a');
                 link.href = URL.createObjectURL(blob);
                 const dateStr = new Date().toISOString().slice(0, 10);
-                link.setAttribute('download', `JNT_Express_SLA_Official_Report_${dateStr}.csv`);
+                const filePrefix = isReturnTab ? 'JNT_Express_SLA_Balikan_Report' : 'JNT_Express_SLA_Official_Report';
+                link.setAttribute('download', `${filePrefix}_${dateStr}.csv`);
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
@@ -3803,6 +4627,16 @@
                 alert('❌ Gagal meng-export laporan SLA: ' + err.message);
             }
         };
+
+        // Sinkronisasi Real-Time saat Estimasi SLA & Spare Waktu diubah dari Menu Pengaturan
+        window.addEventListener('jnt_route_sla_updated', function () {
+            if (typeof renderFilteredSLATables === 'function') {
+                renderFilteredSLATables(true);
+            }
+            if (window.SLACountdownEngine) {
+                window.SLACountdownEngine.tick();
+            }
+        });
     </script>
 </body>
 

@@ -18,10 +18,14 @@
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
         if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
         const _fs = localStorage.getItem('jnt_setting-font-size');
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
         const _den = localStorage.getItem('jnt_setting-density');
         if (_den) document.documentElement.classList.add('density-' + _den);
+        const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
+        const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
+        if (_normR) document.documentElement.setAttribute('data-jnt-role', _normR);
         document.addEventListener('DOMContentLoaded', function () {
             var uName = sessionStorage.getItem('jnt_active_username') || '';
             var uRole = sessionStorage.getItem('jnt_user_role') || '';
@@ -233,13 +237,12 @@
                             <span class="jnt-chip-date" id="sh-top-date-text">📅 —</span>
                             <span class="jnt-chip-clock" id="sh-top-clock-text">--:--:-- WIB</span>
                         </div>
-                        <div class="inc-user-chip" id="topbar-user-chip-btn">
-                            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
-                                alt="User Avatar" class="inc-avatar-img">
-                            <div class="inc-user-meta">
-                                <span class="inc-user-name"> <span class="inc-user-chevron">▾</span></span>
-                                <span class="inc-user-role"> </span>
-                            </div>
+                        <div class="inc-notif-bell" role="button" tabindex="0" aria-label="Buka Pusat Notifikasi" title="Pusat Notifikasi">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                            </svg>
+                            <span class="inc-bell-badge jnt-badge-zero">0</span>
                         </div>
                     </div>
                 </header>
@@ -565,21 +568,25 @@
                 JNTFirebaseService.subscribeMasterTrips(trips => {
                     const tbody = document.querySelector('#table-master-trips tbody');
                     if (tbody) {
-                        tbody.innerHTML = trips.map(t => `
+                        tbody.innerHTML = trips.map(t => {
+                            const outFmt = t.outboundHHMM || (JNTFirebaseService.formatHoursToHHMM ? JNTFirebaseService.formatHoursToHHMM(Number(t.targetSLAOutboundHours) || 0) : `${Number(t.targetSLAOutboundHours) || 0} Jam`);
+                            const retFmt = t.returnHHMM || (JNTFirebaseService.formatHoursToHHMM ? JNTFirebaseService.formatHoursToHHMM(Number(t.targetSLAReturnHours) || 0) : `${Number(t.targetSLAReturnHours) || 0} Jam`);
+                            const rtFmt = t.roundtripHHMM || (JNTFirebaseService.formatHoursToHHMM ? JNTFirebaseService.formatHoursToHHMM(Number(t.targetSLARoundtripHours) || ((Number(t.targetSLAOutboundHours) || 0) * 2)) : `${Number(t.targetSLARoundtripHours) || 0} Jam`);
+                            return `
                             <tr>
                                 <td><strong style="color: var(--primary-red);">${escM(t.code)}</strong></td>
                                 <td>${escM(t.rute)}</td>
                                 <td><span class="badge-status blue-outline">${escM(t.tlc)}</span></td>
                                 <td><span class="badge-status gray">${escM(t.layanan || 'ADD')}</span></td>
                                 <td><span class="badge-status green-outline">${escM(t.wilayah || 'JAWA')}</span></td>
-                                <td><strong>${Number(t.targetSLAOutboundHours) || 0} Jam</strong></td>
-                                <td><strong>${Number(t.targetSLAReturnHours) || 0} Jam</strong></td>
-                                <td><strong style="color: #2563EB;">${Number(t.targetSLARoundtripHours) || ((Number(t.targetSLAOutboundHours) || 0) * 2)} Jam (PP)</strong></td>
+                                <td><strong>${escM(outFmt)}</strong></td>
+                                <td><strong>${escM(retFmt)}</strong></td>
+                                <td><strong style="color: #2563EB;">${escM(rtFmt)} (PP)</strong></td>
                                 <td class="text-center">
                                     <button type="button" class="btn-table-action btn-delete-master-trip" data-trip-code="${escM(t.code)}">🗑️</button>
                                 </td>
                             </tr>
-                        `).join('');
+                        `; }).join('');
                         tbody.querySelectorAll('.btn-delete-master-trip').forEach(btn => {
                             btn.addEventListener('click', () => {
                                 const code = btn.getAttribute('data-trip-code');
@@ -638,9 +645,10 @@
             // Form Submit Master Trip
             document.getElementById('form-add-master-trip')?.addEventListener('submit', async (e) => {
                 e.preventDefault();
-                const code = document.getElementById('mt-code').value.trim();
-                const outH = parseInt(document.getElementById('mt-sla-out').value);
-                const retH = parseInt(document.getElementById('mt-sla-ret').value);
+                const rawCode = document.getElementById('mt-code').value.trim();
+                const code = (JNTFirebaseService.normalizeKontainerToFuso ? JNTFirebaseService.normalizeKontainerToFuso(rawCode) : rawCode.replace(/\b(KONTAINER|CONTAINER)\b/gi, 'FUSO')).toUpperCase();
+                const outH = parseFloat(document.getElementById('mt-sla-out').value) || 0;
+                const retH = parseFloat(document.getElementById('mt-sla-ret').value) || 0;
                 const tripData = {
                     code: code,
                     tlc: document.getElementById('mt-tlc').value.trim(),

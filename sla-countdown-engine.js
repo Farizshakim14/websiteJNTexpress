@@ -62,9 +62,30 @@ const SLACountdownEngine = {
             } else if (p2 > 12) {
                 month = p1 - 1;
                 day = p2;
-            } else {
+            } else if (p1 === p2) {
                 month = p1 - 1;
                 day = p2;
+            } else {
+                const nowMs = Date.now();
+                const candMD = new Date(year, p1 - 1, p2, hours, minutes, seconds);
+                const candDM = new Date(year, p2 - 1, p1, hours, minutes, seconds);
+                const diffMD = Math.abs(candMD.getTime() - nowMs);
+                const diffDM = Math.abs(candDM.getTime() - nowMs);
+                const DAY_MS = 86400000;
+                const usesSlash = s.includes('/');
+                if (diffDM <= 45 * DAY_MS && diffMD > 45 * DAY_MS) {
+                    month = p2 - 1;
+                    day = p1;
+                } else if (diffMD <= 45 * DAY_MS && diffDM > 45 * DAY_MS) {
+                    month = p1 - 1;
+                    day = p2;
+                } else if (usesSlash && diffDM <= diffMD) {
+                    month = p2 - 1;
+                    day = p1;
+                } else {
+                    month = p1 - 1;
+                    day = p2;
+                }
             }
 
             const parsed = new Date(year, month, day, hours, minutes, seconds);
@@ -275,15 +296,16 @@ const SLACountdownEngine = {
             const departure = el.getAttribute('data-sla-departure');
             const slaHours = el.getAttribute('data-sla-hours');
             const actualArrival = el.getAttribute('data-sla-arrival');
+            const doneCacheKey = `${actualArrival || ''}|${slaHours || ''}|${departure || ''}`;
 
-            if (actualArrival && actualArrival !== '-' && el.getAttribute('data-sla-done-rendered') === actualArrival) {
+            if (actualArrival && actualArrival !== '-' && el.getAttribute('data-sla-done-rendered') === doneCacheKey) {
                 return;
             }
 
             const state = this.calculateSLAState(departure, slaHours, actualArrival);
             this.updateDeclarativeElementUI(el, state);
             if (state.isCompleted && actualArrival) {
-                el.setAttribute('data-sla-done-rendered', actualArrival);
+                el.setAttribute('data-sla-done-rendered', doneCacheKey);
             } else {
                 el.removeAttribute('data-sla-done-rendered');
             }
@@ -456,6 +478,10 @@ if (typeof window !== 'undefined') {
     window.SLA_THRESHOLDS = SLA_THRESHOLDS;
     document.addEventListener('DOMContentLoaded', () => {
         SLACountdownEngine.startGlobalTimer();
+    });
+    window.addEventListener('jnt_route_sla_updated', () => {
+        document.querySelectorAll('[data-sla-done-rendered]').forEach(el => el.removeAttribute('data-sla-done-rendered'));
+        SLACountdownEngine.tick();
     });
 }
 if (typeof module !== 'undefined' && module.exports) {

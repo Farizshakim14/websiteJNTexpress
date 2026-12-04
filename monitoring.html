@@ -18,10 +18,14 @@
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
         if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
         const _fs = localStorage.getItem('jnt_setting-font-size');
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
         const _den = localStorage.getItem('jnt_setting-density');
         if (_den) document.documentElement.classList.add('density-' + _den);
+        const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
+        const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
+        if (_normR) document.documentElement.setAttribute('data-jnt-role', _normR);
         document.addEventListener('DOMContentLoaded', function () {
             var uName = sessionStorage.getItem('jnt_active_username') || '';
             var uRole = sessionStorage.getItem('jnt_user_role') || '';
@@ -246,15 +250,7 @@
                                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
                                 <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
                             </svg>
-                            <span class="inc-bell-badge">0</span>
-                        </div>
-                        <div class="inc-user-chip" id="topbar-user-chip-btn">
-                            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
-                                alt="User Avatar" class="inc-avatar-img">
-                            <div class="inc-user-meta">
-                                <span class="inc-user-name"> <span class="inc-user-chevron">▾</span></span>
-                                <span class="inc-user-role"> </span>
-                            </div>
+                            <span class="inc-bell-badge jnt-badge-zero">0</span>
                         </div>
                     </div>
                 </header>
@@ -472,24 +468,52 @@
                                 untuk filter ini.</span>
                         </div>
 
+                        <!-- Bulk Action Bar Monitoring 4 Jam (Blok 1-per-1 / Blok Semua: Copas Kode Tugas & Hapus Massal) -->
+                        <div id="mon-bulk-bar" class="bulk-action-bar hidden">
+                            <div class="bulk-action-left">
+                                <span class="bulk-count-pill">✓ <span id="mon-bulk-count">0</span> Kode Tugas dipilih</span>
+                                <button type="button" id="mon-select-all-filtered" class="bulk-select-all-filtered-btn hidden"
+                                    onclick="window.selectAllFilteredMon()">Pilih semua data</button>
+                                <span style="font-size:11.5px; opacity:0.8;">Tips: tahan <strong>Shift + Klik</strong> untuk blok berurutan</span>
+                            </div>
+                            <div class="bulk-action-right">
+                                <button type="button" class="btn-bulk-copy" onclick="window.copySelectedMonCodes()"
+                                    title="Salin seluruh Kode Tugas yang diblok ke clipboard">
+                                    📋 Salin Kode Tugas
+                                </button>
+                                <button type="button" id="btn-bulk-del-mon" class="btn-bulk-delete"
+                                    onclick="window.bulkDeleteMonSelected()"
+                                    title="Hapus seluruh data monitoring yang diblok">
+                                    🗑️ Hapus Terpilih
+                                </button>
+                                <button type="button" class="btn-bulk-cancel" onclick="window.clearMonSelection()">
+                                    ✕ Batal
+                                </button>
+                            </div>
+                        </div>
+
                         <div class="inc-table-scroll"
                             style="overflow-x: auto; border: 1px solid #E2E8F0; border-radius: 12px;"
                             id="mon-table-wrapper">
                             <table class="sla-enterprise-table monitoring-table">
                                 <thead>
                                     <tr>
+                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-0 th-check-col">
+                                            <input type="checkbox" class="bulk-select-all-checkbox" id="chk-select-all-mon"
+                                                title="Pilih semua di halaman ini" aria-label="Pilih semua data di halaman ini">
+                                        </th>
                                         <th rowspan="2" class="mon-sticky-col mon-sticky-col-1">No</th>
-                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-2">Kode Tugas</th>
-                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-3">TLC / RUTE</th>
-                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-4">Vendor</th>
-                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-5">Plat Nomor</th>
-                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-6">Driver 1 & 2</th>
+                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-2 th-sortable" data-sort-key="kodeTugas">Kode Tugas</th>
+                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-3 th-sortable" data-sort-key="rute">TLC / RUTE</th>
+                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-4 th-sortable" data-sort-key="vendor">Vendor</th>
+                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-5 th-sortable" data-sort-key="platNomor">Plat Nomor</th>
+                                        <th rowspan="2" class="mon-sticky-col mon-sticky-col-6 th-sortable" data-sort-key="driver">Driver 1 & 2</th>
                                         <th colspan="42"
                                             style="text-align: center; background-color: #F1F5F9; color: #1E293B; font-weight: 800; border-bottom: 1px solid #CBD5E1;">
                                             POSISI PERJALANAN (UPDATE PER 4 JAM - 7 HARI)</th>
-                                        <th rowspan="2" style="text-align: center; min-width: 140px;">Update Terakhir
+                                        <th rowspan="2" class="th-sortable" data-sort-key="lastUpdate" style="text-align: center; min-width: 140px;">Update Terakhir
                                         </th>
-                                        <th rowspan="2" style="text-align: center; min-width: 140px;">Status</th>
+                                        <th rowspan="2" class="th-sortable" data-sort-key="status" style="text-align: center; min-width: 140px;">Status</th>
                                         <th rowspan="2" style="text-align: center; width: 140px;">Aksi</th>
                                     </tr>
                                     <tr style="background-color: #F8FAFC; text-align: center;">
@@ -1507,21 +1531,21 @@
                 if (!vStr) return 'J&T';
                 var v = String(vStr).trim();
                 var match = v.match(/\(([^)]+)\)/);
-                if (match && match[1]) return match[1].trim();
+                if (match && match[1]) return match[1].trim().toUpperCase();
 
                 var u = v.toUpperCase();
-                if (u.includes('SERYU') || u.includes('SERIKAT HANTAR')) return 'SERYU';
-                if (u.includes('APL') || u.includes('ASIA PASIFIK')) return 'APL';
-                if (u.includes('JTS') || u.includes('JET TRANSPORT')) return 'JTS';
+                if (/\bSERYU\b/.test(u) || u.includes('SERIKAT HANTAR')) return 'SERYU';
+                if (/\bAPL\b/.test(u) || u.includes('ASIA PASIFIK')) return 'APL';
+                if (/\bJTS\b/.test(u) || u.includes('JET TRANSPORT')) return 'JTS';
                 if (u.includes('CHIUN') || u.includes('CHIJUN') || u.includes('SMART FREIGHT')) return 'CHIJUN';
-                if (u.includes('KENCANA') || u.includes('KLS') || u.includes('(KLS)')) return 'KLS';
-                if (u.includes('ANUGERAH BERSATU') || u.includes('(AB)') || u === 'AB') return 'AB';
-                if (u.includes('PESONA ABADI') || u.includes('(PAL)') || u.includes('PAL')) return 'PAL';
-                if (u.includes('REYA')) return 'REYA';
-                if (u.includes('SOLUSI DUNIA') || u.includes('SDE') || u.includes('(SDE)')) return 'SDE';
-                if (u.includes('SOLUSI TRANSPORTASI') || u.includes('SOLUSI')) return 'SOLUSI';
-                if (u.includes('MEDIA TRANS') || u.includes('MTI')) return 'MTI';
-                if (u === 'LNP' || u.includes('LNP')) return 'LNP';
+                if (u.includes('KENCANA') || /\bKLS\b/.test(u)) return 'KLS';
+                if (u.includes('ANUGERAH BERSATU') || /\bAB\b/.test(u)) return 'AB';
+                if (u.includes('PESONA ABADI') || /\bPAL\b/.test(u)) return 'PAL';
+                if (/\bREYA\b/.test(u)) return 'REYA';
+                if (u.includes('SOLUSI DUNIA') || /\bSDE\b/.test(u)) return 'SDE';
+                if (u.includes('SOLUSI TRANSPORTASI') || /\bPT\.?\s*SOLUSI\b/.test(u) || u === 'SOLUSI') return 'SOLUSI';
+                if (u.includes('MEDIA TRANS') || /\bMTI\b/.test(u)) return 'MTI';
+                if (/\bLNP\b/.test(u)) return 'LNP';
                 if (u.includes('FASTRANS')) return 'FASTRANS';
 
                 return v.length <= 8 ? v.toUpperCase() : v.replace(/^(PT\.|PT|CV\.|CV)\s+/i, '').split(' ')[0].toUpperCase();
@@ -1530,12 +1554,10 @@
             function isVendorMatch(itemVendor, filterKey) {
                 if (!filterKey || filterKey === 'ALL') return true;
                 if (!itemVendor) return false;
-                var shortV = formatVendorShort(itemVendor);
-                if (shortV === filterKey) return true;
-                if ((filterKey === 'KLS' || filterKey === 'KENCANA') && (shortV === 'KLS' || shortV === 'KENCANA')) return true;
-                var uItem = String(itemVendor).toUpperCase();
-                var uKey = String(filterKey).toUpperCase();
-                if (uItem.includes(uKey)) return true;
+                var uKey = String(filterKey).toUpperCase().trim();
+                var shortV = formatVendorShort(itemVendor).toUpperCase();
+                if (shortV === uKey) return true;
+                if ((uKey === 'KLS' || uKey === 'KENCANA') && (shortV === 'KLS' || shortV === 'KENCANA')) return true;
                 return false;
             }
 
@@ -2451,7 +2473,9 @@
                             const d2 = parseCustomDate ? parseCustomDate(formattedArrival) : new Date(formattedArrival);
                             if (d1 && d2 && d2 > d1) durasiMin = Math.round((d2 - d1) / 60000);
                         }
-                        const targetHours = retDoc.targetSLABalikanHours || 16;
+                        const targetHours = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
+                            ? JNTFirebaseService.resolveEffectiveReturnSLAHours({ ...item, ...retDoc })
+                            : (retDoc.targetSLABalikanHours || 16);
                         const lateMin = Math.max(0, durasiMin - targetHours * 60);
                         const finalRetPhoto = photoUrl || retDoc.fotoSampai || '';
 
@@ -2610,7 +2634,13 @@
                 const isRet = isReturnTrip(item);
                 const dep = item.jamBerangkat || incData.jamBerangkat || '-';
                 const arr = item.jamSampaiAktual || item.jamSampaiJKT999 || incData.jamSampaiAktual || (arrSlot && arrSlot.jamUpdateAktual) || '-';
-                const slaH = item.targetSLAHours || item.targetSLABalikanHours || incData.targetSLAHours || 16;
+                const mergedTripForSla = { ...incData, ...item };
+                const slaH = isRet
+                    ? ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours) ? JNTFirebaseService.resolveEffectiveReturnSLAHours(mergedTripForSla) : (item.targetSLABalikanHours || item.targetSLAHours || 16))
+                    : ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours) ? JNTFirebaseService.resolveEffectiveTargetSLAHours(mergedTripForSla) : (item.targetSLAHours || incData.targetSLAHours || 16));
+                const slaHLabel = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.formatHoursToHHMM)
+                    ? JNTFirebaseService.formatHoursToHHMM(slaH)
+                    : `${slaH} Jam`;
 
                 let isLate = false;
                 if (arr && arr !== '-' && window.SLACountdownEngine) {
@@ -2629,7 +2659,7 @@
                 const d1 = item.driver1 || incData.driver1 || '-';
                 const d2 = item.driver2 || incData.driver2 || '';
                 setText('trip-info-driver', d2 ? `${d1} / Cad: ${d2}` : d1);
-                setText('trip-info-sla', `${slaH} Jam (${isRet ? 'Armada Balikan' : 'Armada Berangkat'})`);
+                setText('trip-info-sla', `${slaHLabel} (${isRet ? 'Armada Balikan' : 'Armada Berangkat'})`);
                 setText('trip-info-berangkat', dep && dep !== '-' ? (window.jntFormatDateTime ? window.jntFormatDateTime(dep) : dep) : '-');
                 setText('trip-info-sampai', arr && arr !== '-' ? (window.jntFormatDateTime ? window.jntFormatDateTime(arr) : arr) : '-');
                 setText('trip-info-lokasi', item.lokasiSampai || incData.lokasiSampai || item.lastUpdateLokasi || (arrSlot && arrSlot.lokasi) || '-');
@@ -2748,7 +2778,12 @@
 
                 if (confirm(confirmMsg)) {
                     try {
-                        if (isRet) {
+                        if (window.JNTBackgroundJobs && typeof window.JNTBackgroundJobs.startBulkDeleteJob === 'function') {
+                            await window.JNTBackgroundJobs.startBulkDeleteJob([kodeTugas], {
+                                isReturn: isRet,
+                                label: `Hapus ${isRet ? 'Balikan' : 'Armada'}: ${kodeTugas}`
+                            });
+                        } else if (isRet) {
                             await JNTFirebaseService.deleteSLAReturn(kodeTugas);
                         } else {
                             await JNTFirebaseService.deleteSLAOutbound(kodeTugas);
@@ -2759,13 +2794,7 @@
                         delete activeIncomingMap[kodeTugas];
 
                         populateDynamicFilters(rawMonitoringList);
-                        applyFilters();
-
-                        if (typeof window.showToastNotification === 'function') {
-                            window.showToastNotification('🗑️ DELETED', `Data ${kodeTugas} berhasil dihapus.`, 'info');
-                        } else {
-                            alert(`🗑️ Data ${kodeTugas} berhasil dihapus.`);
-                        }
+                        applyFilters(true);
                     } catch (err) {
                         alert('Gagal menghapus data: ' + err.message);
                     }
@@ -2884,12 +2913,12 @@
                 const rawCombined = `${item.trip || ''} ${item.namaRute || ''} ${item.rute || ''} ${item.tlc || ''} ${item.layanan || ''}`.toUpperCase();
                 const rawJenis = `${item.jenisMobil || ''} ${item.jenisArmada || ''} ${item.tipeKendaraan || ''} ${item.jenis || ''} ${rawCombined}`.toUpperCase();
 
-                // 1. Tentukan jenis armada (CDD / KONTAINER / FUSO)
+                // 1. Tentukan jenis armada (CDD / FUSO — KONTAINER otomatis masuk FUSO)
                 let fleetType = 'FUSO';
                 if (rawJenis.includes('CDD') || rawJenis.includes('ENGKEL') || rawJenis.includes('BOX') || rawJenis.includes('SMALL')) {
                     fleetType = 'CDD';
                 } else if (rawJenis.includes('KONTAINER') || rawJenis.includes('CONTAINER')) {
-                    fleetType = 'KONTAINER';
+                    fleetType = 'FUSO';
                 } else {
                     fleetType = 'FUSO';
                 }
@@ -2988,8 +3017,8 @@
 
                 // 7. Format TLC: Kode 3 Huruf + Jenis Mobil (misal "SEG FUSO", "TKG FUSO", "SRG FUSO")
                 let formattedTLC = `${cityCode} ${fleetType}`;
-                const existingTLC = String(item.tlc || '').toUpperCase().trim();
-                if (existingTLC.includes('CDD') || existingTLC.includes('FUSO') || existingTLC.includes('KONTAINER')) {
+                const existingTLC = String(item.tlc || '').toUpperCase().trim().replace(/\b(KONTAINER|CONTAINER)\b/g, 'FUSO');
+                if (existingTLC.includes('CDD') || existingTLC.includes('FUSO')) {
                     const cleanTlcWord = existingTLC.split(/[\s\-_]+/)[0];
                     if (JNT_CITY_MAP[cleanTlcWord] || JNT_NAME_MAP[cleanTlcWord]) {
                         formattedTLC = existingTLC;
@@ -3046,6 +3075,418 @@
 
                 fillSelect('filter-mon-rute', ruteSet);
             }
+
+            // ═══════════════════════════════════════════════════════
+            // BULK SELECTION ENGINE (BLOK 1-PER-1 / BLOK SEMUA: COPAS KODE TUGAS & HAPUS MASSAL)
+            // ═══════════════════════════════════════════════════════
+            const _monBulkSelected = new Set();
+            let _monLastFilteredCodes = [];
+            let _monLastPageCodes = [];
+            let _monLastCheckedKode = null;
+
+            function copyMonTextSafe(text) {
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                    return navigator.clipboard.writeText(text).catch(() => fallbackMonCopy(text));
+                }
+                return Promise.resolve(fallbackMonCopy(text));
+            }
+
+            function fallbackMonCopy(text) {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.left = '-9999px';
+                document.body.appendChild(ta);
+                ta.select();
+                try { document.execCommand('copy'); } catch (_) { }
+                document.body.removeChild(ta);
+            }
+
+            function syncMonBulkSelectionUI() {
+                const validSet = new Set(_monLastFilteredCodes);
+                _monBulkSelected.forEach(k => {
+                    if (!validSet.has(k)) _monBulkSelected.delete(k);
+                });
+
+                const tbody = document.getElementById('monitoring-tbody');
+                if (tbody) {
+                    tbody.querySelectorAll('tr[data-row-key]').forEach(tr => {
+                        const k = tr.getAttribute('data-row-key');
+                        const checked = Boolean(k && _monBulkSelected.has(k));
+                        const cb = tr.querySelector('.bulk-row-checkbox');
+                        if (cb && cb.checked !== checked) cb.checked = checked;
+                        tr.classList.toggle('is-row-selected', checked);
+                    });
+                }
+
+                const hdrChk = document.getElementById('chk-select-all-mon');
+                if (hdrChk) {
+                    const selectedOnPage = _monLastPageCodes.filter(k => _monBulkSelected.has(k)).length;
+                    hdrChk.checked = _monLastPageCodes.length > 0 && selectedOnPage === _monLastPageCodes.length;
+                    hdrChk.indeterminate = selectedOnPage > 0 && selectedOnPage < _monLastPageCodes.length;
+                }
+
+                const bar = document.getElementById('mon-bulk-bar');
+                const countEl = document.getElementById('mon-bulk-count');
+                const selAllBtn = document.getElementById('mon-select-all-filtered');
+                if (countEl) countEl.textContent = _monBulkSelected.size;
+                if (bar) bar.classList.toggle('hidden', _monBulkSelected.size === 0);
+
+                if (selAllBtn) {
+                    if (_monBulkSelected.size > 0 && _monLastFilteredCodes.length > _monBulkSelected.size) {
+                        selAllBtn.textContent = `Pilih semua ${_monLastFilteredCodes.length} data hasil filter`;
+                        selAllBtn.classList.remove('hidden');
+                    } else {
+                        selAllBtn.classList.add('hidden');
+                    }
+                }
+            }
+
+            window.selectAllFilteredMon = () => {
+                _monLastFilteredCodes.forEach(k => _monBulkSelected.add(k));
+                syncMonBulkSelectionUI();
+            };
+
+            window.clearMonSelection = () => {
+                _monBulkSelected.clear();
+                _monLastCheckedKode = null;
+                syncMonBulkSelectionUI();
+            };
+
+            window.copySelectedMonCodes = async () => {
+                if (_monBulkSelected.size === 0) return;
+                const orderedCodes = _monLastFilteredCodes.filter(k => _monBulkSelected.has(k));
+                const list = orderedCodes.length > 0 ? orderedCodes : Array.from(_monBulkSelected);
+                await copyMonTextSafe(list.join('\n'));
+                if (typeof window.showToastNotification === 'function') {
+                    window.showToastNotification('📋 KODE TUGAS DISALIN', `${list.length} Kode Tugas berhasil disalin ke clipboard (siap paste ke Excel / WA).`, 'success');
+                } else {
+                    alert(`✅ ${list.length} Kode Tugas berhasil disalin ke clipboard!`);
+                }
+            };
+
+            window.bulkDeleteMonSelected = async () => {
+                if (_monBulkSelected.size === 0) return;
+
+                const role = (sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim();
+                const allowedRoles = ['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR'];
+                if (!allowedRoles.includes(role)) {
+                    alert('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT yang dapat menghapus data perjalanan.');
+                    return;
+                }
+
+                const orderedCodes = _monLastFilteredCodes.filter(k => _monBulkSelected.has(k));
+                const codesToDelete = orderedCodes.length > 0 ? orderedCodes : Array.from(_monBulkSelected);
+                const isRetTab = (window._monTripType === 'return');
+
+                const previewSample = codesToDelete.slice(0, 5).join('\n• ');
+                const moreTxt = codesToDelete.length > 5 ? `\n... dan ${codesToDelete.length - 5} kode tugas lainnya` : '';
+                const confirmMsg = `⚠️ HAPUS MASSAL (${codesToDelete.length} DATA)\n\nApakah Anda yakin ingin menghapus ${codesToDelete.length} data ${isRetTab ? 'Monitoring Balikan & SLA Balikan' : 'Monitoring 4 Jam & SLA Outbound'} berikut?\n\n• ${previewSample}${moreTxt}\n\nTindakan ini tidak dapat dibatalkan.`;
+
+                if (!confirm(confirmMsg)) return;
+
+                const delBtn = document.getElementById('btn-bulk-del-mon');
+                const origLabel = delBtn ? delBtn.innerHTML : '';
+                if (delBtn) {
+                    delBtn.disabled = true;
+                    delBtn.innerHTML = `⏳ Menghapus (0/${codesToDelete.length})...`;
+                }
+
+                try {
+                    if (window.JNTBackgroundJobs && typeof window.JNTBackgroundJobs.startBulkDeleteJob === 'function') {
+                        await window.JNTBackgroundJobs.startBulkDeleteJob(codesToDelete, {
+                            isReturn: isRetTab,
+                            label: `Hapus Massal ${isRetTab ? 'Monitoring Balikan' : 'Monitoring 4H'} (${codesToDelete.length} data)`
+                        });
+                        _monBulkSelected.clear();
+                        _monLastCheckedKode = null;
+                        syncMonBulkSelectionUI();
+                        if (typeof window.showToastNotification === 'function') {
+                            window.showToastNotification(
+                                '🗑️ HAPUS MASSAL BERJALAN DI LATAR BELAKANG',
+                                `${codesToDelete.length} data sedang dihapus. Anda aman pindah menu, proses tetap berlanjut sampai 100%.`,
+                                'info',
+                                5000
+                            );
+                        }
+                    } else {
+                        const res = await JNTFirebaseService.deleteTripsBatchCascade(codesToDelete, isRetTab, (p) => {
+                            if (delBtn) delBtn.innerHTML = `⏳ Menghapus (${p.processed}/${p.total})...`;
+                        });
+                        const delSet = new Set(codesToDelete);
+                        rawMonitoringList = rawMonitoringList.filter(i => !delSet.has(i.kodeTugas) && !delSet.has(i.id) && !delSet.has(i.kodeTugasBalikan));
+                        codesToDelete.forEach(k => delete activeIncomingMap[k]);
+                        _monBulkSelected.clear();
+                        _monLastCheckedKode = null;
+
+                        renderMonVendorTabs();
+                        populateDynamicFilters(rawMonitoringList);
+                        applyFilters(true);
+
+                        if (typeof window.showToastNotification === 'function') {
+                            window.showToastNotification(
+                                '🗑️ HAPUS MASSAL SELESAI',
+                                `${res.deletedCount} data berhasil dihapus${res.errorCount > 0 ? ` (${res.errorCount} gagal).` : '.'}`,
+                                res.errorCount > 0 ? 'warning' : 'success'
+                            );
+                        }
+                    }
+                } catch (err) {
+                    alert('❌ Gagal menghapus data terpilih: ' + (err.message || err));
+                } finally {
+                    if (delBtn) {
+                        delBtn.disabled = false;
+                        delBtn.innerHTML = origLabel || '🗑️ Hapus Terpilih';
+                    }
+                }
+            };
+
+            window.addEventListener('jnt_bg_jobs_updated', () => {
+                if (typeof JNTFirebaseService !== 'undefined') {
+                    const latest = JNTFirebaseService.getLocalStore('monitoring_4h') || [];
+                    if (latest.length !== rawMonitoringList.length) {
+                        rawMonitoringList = latest;
+                        renderMonVendorTabs();
+                        populateDynamicFilters(rawMonitoringList);
+                        applyFilters(true);
+                    }
+                }
+            });
+
+            document.getElementById('chk-select-all-mon')?.addEventListener('change', (e) => {
+                if (e.target.checked) {
+                    _monLastPageCodes.forEach(k => _monBulkSelected.add(k));
+                } else {
+                    _monLastPageCodes.forEach(k => _monBulkSelected.delete(k));
+                }
+                syncMonBulkSelectionUI();
+            });
+
+            document.getElementById('monitoring-tbody')?.addEventListener('click', (e) => {
+                const cb = e.target && e.target.closest ? e.target.closest('.bulk-row-checkbox') : null;
+                if (!cb) return;
+                e.stopPropagation();
+                const kode = cb.getAttribute('data-kode');
+                if (!kode) return;
+
+                if (e.shiftKey && _monLastCheckedKode) {
+                    const startIdx = _monLastPageCodes.indexOf(_monLastCheckedKode);
+                    const endIdx = _monLastPageCodes.indexOf(kode);
+                    if (startIdx !== -1 && endIdx !== -1) {
+                        const lo = Math.min(startIdx, endIdx);
+                        const hi = Math.max(startIdx, endIdx);
+                        for (let idx = lo; idx <= hi; idx++) {
+                            if (cb.checked) _monBulkSelected.add(_monLastPageCodes[idx]);
+                            else _monBulkSelected.delete(_monLastPageCodes[idx]);
+                        }
+                    } else {
+                        if (cb.checked) _monBulkSelected.add(kode);
+                        else _monBulkSelected.delete(kode);
+                    }
+                } else {
+                    if (cb.checked) _monBulkSelected.add(kode);
+                    else _monBulkSelected.delete(kode);
+                }
+                _monLastCheckedKode = kode;
+                syncMonBulkSelectionUI();
+            });
+
+            // ═══════════════════════════════════════════════════════
+            // COLUMN SORTING ENGINE (A-Z / Z-A) FOR MONITORING 4 JAM
+            // ═══════════════════════════════════════════════════════
+            const _monSortState = { key: null, dir: null }; // dir: 'asc' | 'desc' | null
+            const MON_SORT_SVG_HTML = '<span class="th-sort-icon" aria-hidden="true">' +
+                '<svg class="th-sort-svg" viewBox="0 0 10 14" width="10" height="14" focusable="false">' +
+                '<path class="sort-up" d="M5 1.5L9 5.5H1L5 1.5Z"></path>' +
+                '<path class="sort-down" d="M5 12.5L1 8.5H9L5 12.5Z"></path>' +
+                '</svg></span>';
+
+            function isMonSortEmpty(v) {
+                if (v === null || v === undefined) return true;
+                if (typeof v === 'number') return isNaN(v);
+                const s = String(v).trim();
+                return s === '' || s === '-' || s === '—';
+            }
+
+            function compareMonSortValues(aObj, bObj, dir) {
+                const aEmpty = isMonSortEmpty(aObj.val);
+                const bEmpty = isMonSortEmpty(bObj.val);
+                if (aEmpty && bEmpty) return 0;
+                if (aEmpty) return 1;
+                if (bEmpty) return -1;
+
+                let cmp = 0;
+                if (aObj.type === 'number' || aObj.type === 'date') {
+                    cmp = Number(aObj.val) - Number(bObj.val);
+                } else {
+                    cmp = String(aObj.val).localeCompare(String(bObj.val), 'id', { numeric: true, sensitivity: 'base' });
+                }
+                return dir === 'desc' ? -cmp : cmp;
+            }
+
+            function getMonSortValue(item, key) {
+                const realKode = item.kodeTugas || item.id || '';
+                const incData = activeIncomingMap[realKode] || {};
+
+                if (key.startsWith('slot:')) {
+                    const slotKey = key.slice(5);
+                    const slots = (item.slots && typeof item.slots === 'object') ? item.slots : {};
+                    const sData = slots[slotKey];
+                    const isRet = isReturnTrip(item);
+                    const fmt = formatRuteAndTLC(item);
+                    if (sData && typeof sData === 'object' && sData.lokasi) {
+                        const rawLoc = String(sData.lokasi || '').trim();
+                        const rawUpper = rawLoc.toUpperCase();
+                        const jenis = sData.jenisUpdate || '';
+                        if (rawUpper.includes('OUT GATEWAY') || (isRet && rawUpper.startsWith('OUT '))) {
+                            return { val: 'OUT GATEWAY', type: 'string' };
+                        }
+                        if (rawUpper.includes('OUT JAKARTA') || rawUpper === 'OUT JKT999' || rawUpper.includes('OUT JKT')) {
+                            return { val: 'OUT JKT999', type: 'string' };
+                        }
+                        if (isRet && (rawUpper.includes('IN JKT') || rawUpper.includes('JKT999') || jenis === 'Sampai' || jenis === 'Selesai')) {
+                            return { val: 'IN JKT999', type: 'string' };
+                        }
+                        if (rawUpper.includes('GATEWAY IN') || rawUpper.startsWith('IN ') || rawUpper.startsWith('IN(') || rawUpper === 'IN' || jenis === 'Sampai' || jenis === 'Selesai') {
+                            const matchedCode = (rawUpper.match(/\b([A-Z]{3})\b/) ? rawUpper.match(/\b([A-Z]{3})\b/)[1] : '');
+                            const code = (fmt.cityCode && fmt.cityCode !== 'GATEWAY') ? fmt.cityCode : (matchedCode || 'SEG');
+                            return { val: `IN ${code.toUpperCase()}`, type: 'string' };
+                        }
+                        return { val: rawLoc, type: 'string' };
+                    }
+                    // Auto-displayed departure cell (OUT JKT999 / OUT GATEWAY)
+                    const slotIdx = SLOT_KEYS.indexOf(slotKey);
+                    const dep = item.jamBerangkat || incData.jamBerangkat || '';
+                    const outJktIdx = JNTFirebaseService.getOutJakartaSlotIndex(item);
+                    const depIdx = outJktIdx >= 0 ? outJktIdx : (dep ? getDepartureSlotIndex(dep) : -1);
+                    if (slotIdx >= 0 && slotIdx === depIdx && dep) {
+                        return { val: isRet ? 'OUT GATEWAY' : 'OUT JKT999', type: 'string' };
+                    }
+                    return { val: '', type: 'string' };
+                }
+
+                switch (key) {
+                    case 'kodeTugas':
+                        return { val: realKode, type: 'string' };
+                    case 'rute': {
+                        const fmt = formatRuteAndTLC(item);
+                        return { val: `${fmt.formattedTLC || ''} ${fmt.ruteName || ''}`.trim(), type: 'string' };
+                    }
+                    case 'vendor': {
+                        const _rawVendor = item.vendor || incData.vendor || incData.namaVendor || '';
+                        if (!_rawVendor) return { val: '', type: 'string' };
+                        const inParen = _rawVendor.match(/\(([^)]+)\)/);
+                        if (inParen && inParen[1]) return { val: inParen[1].trim(), type: 'string' };
+                        const words = _rawVendor.toUpperCase().split(/[\s,._-]+/).filter(w => w && !['PT', 'CV', 'UD', 'PD', 'PERUSAHAAN'].includes(w));
+                        const abbr = words[0] || _rawVendor.toUpperCase();
+                        return { val: abbr.length > 8 ? abbr.substring(0, 8) : abbr, type: 'string' };
+                    }
+                    case 'platNomor':
+                        return { val: item.platNomor || incData.platNomor || '', type: 'string' };
+                    case 'driver':
+                        return { val: `${item.driver1 || incData.driver1 || ''} ${item.driver2 || incData.driver2 || ''}`.trim(), type: 'string' };
+                    case 'lastUpdate': {
+                        const rawT = item.lastUpdateTime || item.jamBerangkat || '';
+                        const dt = rawT && rawT !== '-' ? parseCustomDate(rawT) : null;
+                        return dt ? { val: dt.getTime(), type: 'date' } : { val: rawT || '', type: 'string' };
+                    }
+                    case 'status': {
+                        const st = (item.statusPerjalanan || incData.status || 'ON PROGRESS').toUpperCase();
+                        const isRet = isReturnTrip(item);
+                        const dep = item.jamBerangkat || incData.jamBerangkat || item.lastUpdateTime || '';
+                        const mergedSortItem = { ...incData, ...item };
+                        const slaH = isRet
+                            ? ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours) ? JNTFirebaseService.resolveEffectiveReturnSLAHours(mergedSortItem) : (item.targetSLABalikanHours || item.targetSLAHours || 16))
+                            : ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours) ? JNTFirebaseService.resolveEffectiveTargetSLAHours(mergedSortItem) : (item.targetSLAOutboundHours || item.targetSLAHours || incData.targetSLAOutboundHours || 16));
+                        const arr = isRet ? (item.jamSampaiJKT999 || item.jamSampaiAktual || incData.jamSampaiAktual || '') : (item.jamSampaiAktual || incData.jamSampaiAktual || '');
+                        const isCompletedTrip = st === 'COMPLETED' || st === 'SUDAH SELESAI' || Boolean(arr && arr !== '-');
+                        if (isCompletedTrip) {
+                            let isLateTrip = false;
+                            if (window.SLACountdownEngine && dep) {
+                                const slaState = window.SLACountdownEngine.calculateSLAState(dep, slaH, arr);
+                                isLateTrip = slaState.isOverdue;
+                            }
+                            return { val: isLateTrip ? 'LATE COMPLETED' : 'ON TIME COMPLETED', type: 'string' };
+                        }
+                        if (st === 'KENDALA') return { val: 'KENDALA', type: 'string' };
+                        if (st === 'TRANSIT') return { val: 'TRANSIT', type: 'string' };
+                        return { val: st || 'ON PROGRESS', type: 'string' };
+                    }
+                    default:
+                        return { val: '', type: 'string' };
+                }
+            }
+
+            function updateMonSortIndicators() {
+                document.querySelectorAll('.monitoring-table thead th.th-sortable').forEach(th => {
+                    const k = th.getAttribute('data-sort-key');
+                    th.classList.remove('is-sorted-asc', 'is-sorted-desc');
+                    if (_monSortState.key === k && _monSortState.dir === 'asc') {
+                        th.classList.add('is-sorted-asc');
+                        th.setAttribute('aria-sort', 'ascending');
+                        th.setAttribute('title', 'Diurutkan A–Z (Klik untuk Z–A)');
+                    } else if (_monSortState.key === k && _monSortState.dir === 'desc') {
+                        th.classList.add('is-sorted-desc');
+                        th.setAttribute('aria-sort', 'descending');
+                        th.setAttribute('title', 'Diurutkan Z–A (Klik untuk reset urutan)');
+                    } else {
+                        th.setAttribute('aria-sort', 'none');
+                        th.setAttribute('title', 'Urutkan A–Z / Z–A');
+                    }
+                });
+            }
+
+            function toggleMonTableSort(key) {
+                if (_monSortState.key !== key) {
+                    _monSortState.key = key;
+                    _monSortState.dir = 'asc';
+                } else if (_monSortState.dir === 'asc') {
+                    _monSortState.dir = 'desc';
+                } else {
+                    _monSortState.key = null;
+                    _monSortState.dir = null;
+                }
+                updateMonSortIndicators();
+                applyFilters(false);
+            }
+
+            function initMonSortableHeaders() {
+                // Convert 42 time-slot headers (th-slot-d1-00 .. th-slot-d7-20) to sortable columns
+                document.querySelectorAll('.monitoring-table thead th[id^="th-slot-"]').forEach(th => {
+                    const m = th.id.match(/^th-slot-d(\d+)-(\d{2})$/);
+                    if (!m) return;
+                    const dayNum = parseInt(m[1], 10);
+                    const hourStr = `${m[2]}:00`;
+                    const slotKey = dayNum === 1 ? hourStr : `D${dayNum}_${hourStr}`;
+                    th.classList.add('th-sortable', 'th-sortable-compact');
+                    th.setAttribute('data-sort-key', `slot:${slotKey}`);
+                });
+
+                document.querySelectorAll('.monitoring-table thead th.th-sortable').forEach(th => {
+                    if (th.dataset.sortBound === '1') return;
+                    th.dataset.sortBound = '1';
+                    const labelText = th.textContent.trim();
+                    th.innerHTML = `<span class="th-sort-wrap"><span class="th-sort-label">${labelText}</span>${MON_SORT_SVG_HTML}</span>`;
+                    th.setAttribute('tabindex', '0');
+                    th.setAttribute('role', 'button');
+                    th.setAttribute('aria-sort', 'none');
+                    th.setAttribute('title', 'Urutkan A–Z / Z–A');
+
+                    const key = th.getAttribute('data-sort-key');
+                    th.addEventListener('click', () => toggleMonTableSort(key));
+                    th.addEventListener('keydown', e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleMonTableSort(key);
+                        }
+                    });
+                });
+                updateMonSortIndicators();
+            }
+
+            initMonSortableHeaders();
 
             // ═══════════════════════════════════════════════════════
             // APPLY FILTERS (IDENTIK DENGAN SLA VENDOR)
@@ -3125,7 +3566,18 @@
                 if (!keepPage) {
                     _currentPage = 1;
                 }
-                renderMonitoringTable(filtered);
+
+                // ── Column Sorting (A-Z / Z-A) ──
+                let finalFiltered = filtered;
+                if (_monSortState.key && _monSortState.dir) {
+                    const sKey = _monSortState.key;
+                    const sDir = _monSortState.dir;
+                    finalFiltered = filtered.slice().sort((a, b) =>
+                        compareMonSortValues(getMonSortValue(a, sKey), getMonSortValue(b, sKey), sDir)
+                    );
+                }
+
+                renderMonitoringTable(finalFiltered);
             }
 
             // Bind filter event listeners
@@ -3153,6 +3605,9 @@
                 const s = document.getElementById('filter-mon-search');
                 if (s) s.value = '';
                 window._monCurrentVendor = 'ALL';
+                _monSortState.key = null;
+                _monSortState.dir = null;
+                updateMonSortIndicators();
                 renderMonVendorTabs();
                 applyFilters(false);
             });
@@ -3381,7 +3836,10 @@
 
                         const absIdx = startIdx + idx + 1;
                         const isRet = isReturnTrip(item);
-                        const slaH = isRet ? (item.targetSLABalikanHours || item.targetSLAHours || 16) : (item.targetSLAOutboundHours || item.targetSLAHours || incData.targetSLAOutboundHours || 16);
+                        const mergedRenderItem = { ...incData, ...item };
+                        const slaH = isRet
+                            ? ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours) ? JNTFirebaseService.resolveEffectiveReturnSLAHours(mergedRenderItem) : (item.targetSLABalikanHours || item.targetSLAHours || 16))
+                            : ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours) ? JNTFirebaseService.resolveEffectiveTargetSLAHours(mergedRenderItem) : (item.targetSLAOutboundHours || item.targetSLAHours || incData.targetSLAOutboundHours || 16));
                         const arr = isRet ? (item.jamSampaiJKT999 || item.jamSampaiAktual || incData.jamSampaiAktual || '') : (item.jamSampaiAktual || incData.jamSampaiAktual || '');
                         const arrIdx = getArrivalSlotIndex(item);
                         const fotoSampai = item.fotoSampai || incData.fotoSampai || '';
@@ -3421,22 +3879,36 @@
                                 </div>
                             </td>`;
 
+                        const monPerms = (typeof window.jntGetRolePermissions === 'function')
+                            ? window.jntGetRolePermissions()
+                            : { canFinishMonitoring: true, canDeleteOperational: true };
+                        const finishBtnHtml = monPerms.canFinishMonitoring
+                            ? `<button class="btn-finish-action" onclick="selesaikanMonitoringTrip('${safeKodeJs}')" title="Selesaikan Perjalanan (Armada Sampai)">🏁 Selesaikan Perjalanan</button>`
+                            : '';
+                        const delBtnHtml = monPerms.canDeleteOperational
+                            ? `<button class="btn-icon-delete-sq" onclick="deleteMonitoringTrip('${safeKodeJs}')" title="Hapus Monitoring Trip">🗑️</button>`
+                            : '';
                         const aksiColHtml = !isCompletedTrip
                             ? `<td style="text-align:center;">
                                 <div style="display:flex;gap:5px;justify-content:center;align-items:center;">
-                                    <button class="btn-finish-action" onclick="selesaikanMonitoringTrip('${safeKodeJs}')" title="Selesaikan Perjalanan (Armada Sampai)">🏁 Selesaikan Perjalanan</button>
-                                    <button class="btn-icon-delete-sq" onclick="deleteMonitoringTrip('${safeKodeJs}')" title="Hapus Monitoring Trip">🗑️</button>
+                                    ${finishBtnHtml}
+                                    ${delBtnHtml}
+                                    ${(!finishBtnHtml && !delBtnHtml) ? '<span style="color:#94A3B8;font-size:11px;">—</span>' : ''}
                                 </div>
                             </td>`
                             : `<td style="text-align:center;">
                                 <div style="display:flex;gap:5px;justify-content:center;align-items:center;flex-wrap:wrap;">
                                     <button type="button" class="btn-info-action" onclick="window.openTripInfoModal('${safeKodeJs}')" title="Lihat Detail Data &amp; Foto Bukti Sampai"
                                         style="background:#EFF6FF;border:1px solid #93C5FD;color:#1D4ED8;border-radius:6px;padding:5px 10px;font-size:11.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">ℹ️ Info</button>
-                                    <button class="btn-icon-delete-sq" onclick="deleteMonitoringTrip('${safeKodeJs}')" title="Hapus Monitoring Trip">🗑️</button>
+                                    ${delBtnHtml}
                                 </div>
                             </td>`;
 
-                        const rowInnerHtml = `<td class="mon-sticky-col mon-sticky-col-1" style="text-align:center;font-weight:600;color:#64748B;">${absIdx}</td>
+                        const safeKodeAttr = String(realKode).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                        const isMonChecked = _monBulkSelected.has(realKode);
+
+                        const rowInnerHtml = `<td class="mon-sticky-col mon-sticky-col-0 td-check-col"><input type="checkbox" class="bulk-row-checkbox" data-kode="${safeKodeAttr}"${isMonChecked ? ' checked' : ''} aria-label="Pilih ${safeKodeAttr}"></td>
+                        <td class="mon-sticky-col mon-sticky-col-1" style="text-align:center;font-weight:600;color:#64748B;">${absIdx}</td>
                         <td class="mon-sticky-col mon-sticky-col-2"><span class="kode-tugas-mono">${realKode}</span></td>
                         <td class="mon-sticky-col mon-sticky-col-3" style="text-align:center;">
                             <div style="font-weight:700;font-size:12px;color:#2563EB;">${tlcDisplay}</div>
@@ -3453,8 +3925,14 @@
                         if (existingRows.has(realKode)) {
                             const existingTr = existingRows.get(realKode);
                             if (existingTr.getAttribute('data-sla-departure') !== dep) existingTr.setAttribute('data-sla-departure', dep);
-                            if (existingTr.getAttribute('data-sla-hours') !== String(slaH)) existingTr.setAttribute('data-sla-hours', slaH);
-                            if (existingTr.getAttribute('data-sla-arrival') !== arr) existingTr.setAttribute('data-sla-arrival', arr);
+                            if (existingTr.getAttribute('data-sla-hours') !== String(slaH)) {
+                                existingTr.setAttribute('data-sla-hours', slaH);
+                                existingTr.removeAttribute('data-sla-done-rendered');
+                            }
+                            if (existingTr.getAttribute('data-sla-arrival') !== arr) {
+                                existingTr.setAttribute('data-sla-arrival', arr);
+                                existingTr.removeAttribute('data-sla-done-rendered');
+                            }
                             const curHash = existingTr.getAttribute('data-content-hash') || '';
                             if (curHash !== newHash) {
                                 existingTr.innerHTML = rowInnerHtml;
@@ -3476,6 +3954,10 @@
                         if (!newKeys.has(key)) tbody.removeChild(tr);
                     });
                 }
+
+                // Simpan urutan Kode Tugas terfilter & halaman saat ini untuk fitur Blok / Copas / Hapus Massal
+                _monLastFilteredCodes = filtered.map(item => String(item.kodeTugas || item.id || '').trim()).filter(Boolean);
+                _monLastPageCodes = pageData.map(item => String(item.kodeTugas || item.id || '').trim()).filter(Boolean);
 
                 // Build rows
                 if (filtered.length === 0) {
@@ -3503,6 +3985,8 @@
 
                     if (window.SLACountdownEngine) window.SLACountdownEngine.tick();
                 }
+
+                syncMonBulkSelectionUI();
 
                 if (typeof window.updateMonTableStickyFreeze === 'function') {
                     window.updateMonTableStickyFreeze();
@@ -3812,6 +4296,12 @@
                 }
             } catch (e) { /* ignore */ }
 
+            // Sinkronisasi Real-Time saat Estimasi SLA & Spare Waktu diubah dari Menu Pengaturan
+            window.addEventListener('jnt_route_sla_updated', () => {
+                applyFilters(true);
+                if (window.SLACountdownEngine) window.SLACountdownEngine.tick();
+            });
+
         } // end initMonitoringPage
 
         if (document.readyState === 'loading') {
@@ -3828,6 +4318,9 @@
         // Baca kode & slot dari data-attribute (aman untuk semua karakter termasuk ':' dan '.')
         function openSlotQuickInput(event) {
             event.stopPropagation();
+            if (typeof window.jntGetRolePermissions === 'function' && !window.jntGetRolePermissions().canWriteMonitoring) {
+                return;
+            }
 
             // Cari td terdekat (klik mungkin dari child element)
             const td = event.currentTarget.closest('td') || event.currentTarget;

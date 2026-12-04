@@ -46,6 +46,262 @@
 })();
 
 // ============================================================
+// UNIFIED J&T ALERT & TOAST ENGINE (100% Synced Across All Pages)
+// ============================================================
+(function initUnifiedAlertSystem() {
+    if (typeof window === 'undefined') return;
+
+    const FLASH_ALERT_KEY = 'jnt_flash_toast_v1';
+    const MAX_VISIBLE_TOASTS = 4;
+
+    const escAlert = (val) => String(val == null ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const normalizeType = (t) => {
+        const raw = String(t || 'info').toLowerCase().trim();
+        if (raw === 'success' || raw === 'ok') return 'success';
+        if (raw === 'error' || raw === 'danger' || raw === 'fail') return 'error';
+        if (raw === 'warning' || raw === 'warn') return 'warning';
+        return 'info';
+    };
+
+    const getVariantIconSvg = (type) => {
+        if (type === 'success') {
+            return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>`;
+        }
+        if (type === 'error') {
+            return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>`;
+        }
+        if (type === 'warning') {
+            return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`;
+        }
+        return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>`;
+    };
+
+    const dismissToast = (toast) => {
+        if (!toast || toast._isLeaving) return;
+        toast._isLeaving = true;
+        if (toast._timerId) clearTimeout(toast._timerId);
+        toast.classList.add('is-leaving');
+        setTimeout(() => {
+            if (toast.parentNode) toast.parentNode.removeChild(toast);
+        }, 250);
+    };
+
+    window.showToastNotification = (title, message, type = 'info', duration = 4200) => {
+        if (typeof document === 'undefined' || !document.body) return null;
+        const normType = normalizeType(type);
+        const strippedTitle = String(title || '').replace(/^(✅|❌|⚠️|⚠|ℹ️|ℹ|⛔|✔️|✔)\s*/u, '').trim();
+        const safeTitle = strippedTitle || (normType === 'success' ? 'Berhasil' : normType === 'error' ? 'Terjadi Kesalahan' : normType === 'warning' ? 'Perhatian' : 'Informasi');
+        const safeMsg = String(message || '').trim();
+        const dedupeKey = `${normType}|${safeTitle}|${safeMsg}`;
+
+        let container = document.getElementById('jnt-toast-container');
+        if (!container) {
+            container = document.createElement('div');
+            container.id = 'jnt-toast-container';
+            container.className = 'jnt-toast-container';
+            container.setAttribute('aria-live', 'polite');
+            document.body.appendChild(container);
+        }
+
+        // Deduplikasi: jika notifikasi identik masih tampil, perpanjang waktunya daripada menumpuk
+        const existingItems = Array.from(container.children || []);
+        const duplicate = existingItems.find(el => !el._isLeaving && el.dataset && el.dataset.dedupeKey === dedupeKey);
+        if (duplicate) {
+            if (duplicate._timerId) clearTimeout(duplicate._timerId);
+            duplicate._timerId = setTimeout(() => dismissToast(duplicate), Math.max(1800, Number(duration) || 4200));
+            return duplicate;
+        }
+
+        // Batasi jumlah toast maksimal agar tampilan selalu rapi
+        const activeItems = existingItems.filter(el => !el._isLeaving);
+        if (activeItems.length >= MAX_VISIBLE_TOASTS) {
+            dismissToast(activeItems[0]);
+        }
+
+        const effectiveDuration = Math.max(2200, Number(duration) || 4200);
+        const toast = document.createElement('div');
+        toast.className = `jnt-toast-item toast-${normType}`;
+        toast.setAttribute('role', normType === 'error' ? 'alert' : 'status');
+        if (toast.dataset) toast.dataset.dedupeKey = dedupeKey;
+
+        toast.innerHTML = `
+            <div class="jnt-toast-icon-badge" aria-hidden="true">${getVariantIconSvg(normType)}</div>
+            <div class="jnt-toast-content">
+                <strong class="jnt-toast-title">${escAlert(safeTitle)}</strong>
+                ${safeMsg ? `<span class="jnt-toast-message">${escAlert(safeMsg)}</span>` : ''}
+            </div>
+            <button type="button" class="jnt-toast-close" aria-label="Tutup notifikasi">&times;</button>
+            <div class="jnt-toast-progress" style="animation-duration:${effectiveDuration}ms;"></div>
+        `;
+
+        const closeBtn = toast.querySelector('.jnt-toast-close');
+        if (closeBtn) closeBtn.addEventListener('click', () => dismissToast(toast));
+
+        let remaining = effectiveDuration;
+        let startedAt = Date.now();
+        const startTimer = () => {
+            startedAt = Date.now();
+            toast._timerId = setTimeout(() => dismissToast(toast), remaining);
+        };
+        toast.addEventListener('mouseenter', () => {
+            if (toast._timerId) clearTimeout(toast._timerId);
+            remaining = Math.max(600, remaining - (Date.now() - startedAt));
+        });
+        toast.addEventListener('mouseleave', () => {
+            if (!toast._isLeaving) startTimer();
+        });
+
+        container.appendChild(toast);
+        startTimer();
+        return toast;
+    };
+
+    window.jntShowAlertModal = (title, message, type = 'info') => {
+        if (typeof document === 'undefined' || !document.body) return;
+        const normType = normalizeType(type);
+        let overlay = document.getElementById('jnt-unified-alert-modal');
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'jnt-unified-alert-modal';
+            overlay.className = 'jnt-alert-modal-overlay hidden';
+            overlay.setAttribute('role', 'alertdialog');
+            overlay.setAttribute('aria-modal', 'true');
+            overlay.innerHTML = `
+                <div class="jnt-alert-modal-card">
+                    <div class="jnt-alert-modal-header">
+                        <div class="jnt-toast-icon-badge" id="jnt-alert-modal-icon"></div>
+                        <h4 class="jnt-alert-modal-title" id="jnt-alert-modal-title">Informasi</h4>
+                        <button type="button" class="jnt-toast-close" id="jnt-alert-modal-x" aria-label="Tutup">&times;</button>
+                    </div>
+                    <div class="jnt-alert-modal-body" id="jnt-alert-modal-body"></div>
+                    <div class="jnt-alert-modal-footer">
+                        <button type="button" class="jnt-alert-modal-btn" id="jnt-alert-modal-ok">Mengerti</button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(overlay);
+            const closeAlertModal = () => overlay.classList.add('hidden');
+            overlay.addEventListener('click', (e) => { if (e.target === overlay) closeAlertModal(); });
+            overlay.querySelector('#jnt-alert-modal-x')?.addEventListener('click', closeAlertModal);
+            overlay.querySelector('#jnt-alert-modal-ok')?.addEventListener('click', closeAlertModal);
+            document.addEventListener('keydown', (e) => {
+                if ((e.key === 'Escape' || e.key === 'Enter') && !overlay.classList.contains('hidden')) {
+                    closeAlertModal();
+                }
+            });
+        }
+
+        const iconEl = overlay.querySelector('#jnt-alert-modal-icon');
+        const titleEl = overlay.querySelector('#jnt-alert-modal-title');
+        const bodyEl = overlay.querySelector('#jnt-alert-modal-body');
+        if (iconEl) {
+            iconEl.className = 'jnt-toast-icon-badge';
+            iconEl.style.background = normType === 'error' ? 'rgba(239,68,68,0.14)' : normType === 'warning' ? 'rgba(245,158,11,0.16)' : normType === 'success' ? 'rgba(16,185,129,0.14)' : 'rgba(59,130,246,0.14)';
+            iconEl.style.color = normType === 'error' ? '#DC2626' : normType === 'warning' ? '#D97706' : normType === 'success' ? '#059669' : '#2563EB';
+            iconEl.innerHTML = getVariantIconSvg(normType);
+        }
+        if (titleEl) titleEl.textContent = title || 'Informasi Sistem';
+        if (bodyEl) bodyEl.textContent = message || '';
+        overlay.classList.remove('hidden');
+        overlay.querySelector('#jnt-alert-modal-ok')?.focus?.();
+    };
+
+    window.jntQueueFlashAlert = (title, message, type = 'warning') => {
+        try {
+            if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.setItem(FLASH_ALERT_KEY, JSON.stringify({
+                    title: String(title || 'Perhatian'),
+                    message: String(message || ''),
+                    type: normalizeType(type)
+                }));
+            }
+        } catch (_) { }
+    };
+
+    const consumeFlashAlert = () => {
+        try {
+            if (typeof sessionStorage === 'undefined') return;
+            const raw = sessionStorage.getItem(FLASH_ALERT_KEY);
+            if (!raw) return;
+            sessionStorage.removeItem(FLASH_ALERT_KEY);
+            const parsed = JSON.parse(raw);
+            if (parsed && (parsed.title || parsed.message)) {
+                setTimeout(() => {
+                    window.showToastNotification(parsed.title, parsed.message, parsed.type || 'info', 5200);
+                }, 180);
+            }
+        } catch (_) { }
+    };
+
+    if (typeof document !== 'undefined') {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', consumeFlashAlert, { once: true });
+        } else {
+            consumeFlashAlert();
+        }
+    }
+
+    // Klasifikasi & format otomatis seluruh panggilan alert() agar 100% seragam dengan UI J&T
+    const parseAlertPayload = (rawInput) => {
+        const text = String(rawInput == null ? '' : rawInput).trim();
+        let type = 'info';
+        if (/^(❌|⛔)|gagal|error|ditolak|tidak valid|korup|dibatalkan/i.test(text)) {
+            type = 'error';
+        } else if (/^(⚠️|🔒|🚨)|akses dibatasi|perhatian|peringatan|harap|wajib|silakan pilih|belum memilih|dinonaktifkan|terkunci/i.test(text)) {
+            type = 'warning';
+        } else if (/^(✅|🚀|💾|✔️)|berhasil|tersimpan|disimpan|selesai|ditambahkan|diperbarui/i.test(text)) {
+            type = 'success';
+        }
+
+        // Bersihkan prefix emoji status agar tidak dobel dengan ikon SVG
+        const cleaned = text.replace(/^[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]+\s*/u, '').trim();
+        const lines = cleaned.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        let title = type === 'success' ? 'Berhasil' : type === 'error' ? 'Gagal Diproses' : type === 'warning' ? 'Perhatian' : 'Informasi';
+        let body = cleaned;
+
+        if (lines.length === 1) {
+            const colonIdx = cleaned.indexOf(':');
+            if (colonIdx > 2 && colonIdx <= 42) {
+                title = cleaned.slice(0, colonIdx).trim();
+                body = cleaned.slice(colonIdx + 1).trim();
+            }
+        } else if (lines.length >= 2) {
+            if (lines[0].length <= 48) {
+                title = lines[0].replace(/:$/, '').trim();
+                body = lines.slice(1).join('\n');
+            }
+        }
+
+        const isDetailed = lines.length >= 3 || cleaned.length > 180;
+        return { type, title, body, isDetailed };
+    };
+
+    window.__jntParseAlertPayload = parseAlertPayload;
+
+    if (typeof window.alert === 'function') {
+        window.__jntNativeAlert = window.alert.bind(window);
+    }
+    window.alert = (rawMessage) => {
+        const parsed = parseAlertPayload(rawMessage);
+        if (typeof document === 'undefined' || !document.body) {
+            if (typeof window.__jntNativeAlert === 'function') window.__jntNativeAlert(rawMessage);
+            return;
+        }
+        if (parsed.isDetailed) {
+            window.jntShowAlertModal(parsed.title, parsed.body, parsed.type);
+        } else {
+            window.showToastNotification(parsed.title, parsed.body, parsed.type, parsed.type === 'error' ? 5200 : 4200);
+        }
+    };
+})();
+
+// ============================================================
 // ⚡ FIREBASE-ONLY: BANNER NOTIFIKASI OFFLINE
 // Tampilkan banner merah di atas halaman jika internet terputus.
 // ============================================================
@@ -279,7 +535,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     if (prof) {
                         if (String(prof.status || '').toLowerCase() === 'nonaktif' || String(prof.status || '').toLowerCase() === 'inactive') {
-                            alert('⚠️ Akun Anda telah dinonaktifkan oleh Administrator.');
+                            if (typeof window.jntQueueFlashAlert === 'function') {
+                                window.jntQueueFlashAlert('Akun Dinonaktifkan', 'Akun Anda telah dinonaktifkan oleh Administrator.', 'warning');
+                            }
                             try { if (typeof jntReleaseSessionLock === 'function') await jntReleaseSessionLock(); } catch (_) { }
                             if (window.auth) await window.auth.signOut();
                             sessionStorage.clear();
@@ -288,6 +546,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         }
                         if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.setVerifiedAuthProfile === 'function') {
                             JNTFirebaseService.setVerifiedAuthProfile({ ...prof, uid: firebaseUser.uid });
+                        }
+                        if (typeof window.jntApplyRoleUIVisibility === 'function' && prof.role) {
+                            window.jntApplyRoleUIVisibility(prof.role);
                         }
                         // Sinkronkan status Online & waktu login aktif ke Firestore secara real-time saat sesi terverifikasi
                         try {
@@ -1125,36 +1386,6 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
 
-    function jntRenderDropdownHeader(dropdown) {
-        const header = dropdown && dropdown.querySelector('.dropdown-user-header');
-        if (!header) return;
-        const u = jntGetLiveUser();
-        const avatarSrc = jntSafeUrl(u.photoURL, jntMakeAvatarUrl(u.fullname, 80));
-        header.innerHTML = `
-            <img class="dropdown-user-avatar" src="${jntEscapeHtml(avatarSrc)}" alt="${jntEscapeHtml(u.fullname)} Avatar">
-            <div class="dropdown-user-info">
-                <strong title="${jntEscapeHtml(u.fullname)}">${jntEscapeHtml(u.fullname || '-')}</strong>
-                ${u.email ? `<span class="dropdown-user-email" title="${jntEscapeHtml(u.email)}">${jntEscapeHtml(u.email)}</span>` : ''}
-                <span class="dropdown-user-role-badge">${jntEscapeHtml(u.roleLabel || '-')}</span>
-            </div>
-        `;
-
-        const logoutBtn = dropdown.querySelector('.btn-dropdown-logout');
-        if (logoutBtn) {
-            const handleLogout = (e) => {
-                if (e && e.preventDefault) e.preventDefault();
-                if (e && e.stopPropagation) e.stopPropagation();
-                dropdown.classList.remove('show');
-                performLogout();
-            };
-            logoutBtn.onclick = handleLogout;
-            if (!logoutBtn._hasLogoutListener) {
-                logoutBtn._hasLogoutListener = true;
-                logoutBtn.addEventListener('click', handleLogout);
-            }
-        }
-    }
-
     function syncUserIdentityAcrossAllPages() {
         // FIX BUG-2 (UI): Hapus fallback hardcoded ke 'Developer Admin' / 'ADMIN'.
         // Jika sesi tidak ada, tampilkan string kosong — jangan inject nilai privilege default.
@@ -1177,33 +1408,7 @@ document.addEventListener('DOMContentLoaded', () => {
             img.alt = u.fullname + ' Avatar';
         });
 
-        // 4. Topbar chip: username text (handles multiple selectors used across pages)
-        document.querySelectorAll(
-            '#topbar-user-name, #dash-user-name, .inc-user-name'
-        ).forEach(el => {
-            el.textContent = u.fullname;
-            const chevron = document.createElement('span');
-            chevron.className = 'inc-user-chevron';
-            chevron.textContent = '▾';
-            el.appendChild(chevron);
-            el.title = u.fullname;
-        });
-
-        // 5. Topbar chip: role text
-        document.querySelectorAll('.inc-user-role').forEach(el => {
-            el.textContent = u.roleLabel;
-        });
-
-        // 6. Topbar chip: avatar image
-        document.querySelectorAll('.inc-avatar-img').forEach(img => {
-            img.src = jntSafeUrl(u.photoURL, jntMakeAvatarUrl(u.fullname, 100));
-            img.alt = u.fullname + ' Avatar';
-        });
-
-        // 7. Topbar dropdown header (if already created)
-        document.querySelectorAll('.topbar-user-dropdown').forEach(jntRenderDropdownHeader);
-
-        // 8. Indikator & Kunci Filter Otomatis Khusus Role VENDOR (Vendor Data Isolation)
+        // 4. Indikator & Kunci Filter Otomatis Khusus Role VENDOR (Vendor Data Isolation)
         if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function') {
             const vendorScope = JNTFirebaseService.getActiveVendorScope();
             if (vendorScope) {
@@ -1247,39 +1452,187 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('jnt:user-updated', syncUserIdentityAcrossAllPages);
 
 
-    // PERMISSION MATRIX ROUTE GUARD (9 ROLES)
-    const roleUpper = (activeRole || '').toUpperCase();
-    const isSuperAdminRole = ['DEVELOPER', 'OWNER', 'ADMIN'].some(k => roleUpper.includes(k));
-    const isManagerialRole = ['MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR', 'SPV'].some(k => roleUpper.includes(k));
-    const isFinanceRole = roleUpper.includes('FINANCE');
-    const isVendorRole = roleUpper.includes('VENDOR');
-    const isAllowedForUsersPage = isSuperAdminRole || isManagerialRole;
-
-    if (pageName === 'users.html' && !isAllowedForUsersPage) {
-        alert(`⚠️ Akses Dibatasi: Halaman User Management hanya dapat diakses oleh Developer, Owner, Admin, Manager, Asisten Manager, dan Supervisor.\nAnda telah diarahkan kembali ke Dashboard.`);
-        window.location.href = 'dashboard.html';
-        return;
+    // =========================================================================
+    // CENTRALIZED RBAC PERMISSION MATRIX, ROUTE GUARD & UI VISIBILITY ENGINE
+    // =========================================================================
+    function jntNormalizeRoleKey(rawRole) {
+        if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.normalizeRole === 'function') {
+            return JNTFirebaseService.normalizeRole(rawRole);
+        }
+        const up = String(rawRole || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
+        if (up.includes('DEVELOPER')) return 'DEVELOPER';
+        if (up.includes('OWNER')) return 'OWNER';
+        if (up.includes('ADMIN')) return 'ADMIN';
+        if (up.includes('ASISTEN')) return 'ASISTEN_MANAGER';
+        if (up.includes('MANAGER')) return 'MANAGER';
+        if (up.includes('SUPERVISOR') || up === 'SPV') return 'SUPERVISOR';
+        if (up.includes('FINANCE')) return 'FINANCE';
+        if (up.includes('VENDOR')) return 'VENDOR';
+        if (up.includes('STAFF') || up.includes('DISPATCH') || up.includes('OPERATOR')) return 'STAFF_VEHICLE_DISPATCH';
+        return up || 'STAFF_VEHICLE_DISPATCH';
     }
 
-    // Finance focus: Dashboard, SLA Vendor, Report & Export, Profile
-    const restrictedPagesForFinance = ['users.html', 'master.html', 'shift-management.html', 'settings.html'];
-    if (isFinanceRole && !isSuperAdminRole && restrictedPagesForFinance.includes(pageName)) {
-        alert(`⚠️ Akses Dibatasi: Role Finance difokuskan pada Dashboard, SLA Vendor, dan Report & Export.\nAnda telah diarahkan kembali ke Dashboard.`);
-        window.location.href = 'dashboard.html';
-        return;
+    function jntGetRolePermissions(roleOverride) {
+        const raw = roleOverride
+            || (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.getVerifiedRole ? JNTFirebaseService.getVerifiedRole() : '')
+            || sessionStorage.getItem('jnt_user_role')
+            || activeRole
+            || '';
+        const role = jntNormalizeRoleKey(raw);
+        const isSuperAdmin = ['DEVELOPER', 'OWNER', 'ADMIN'].includes(role);
+        const isManagerial = ['MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR'].includes(role);
+        const isPrivileged = isSuperAdmin || isManagerial;
+        const isFinance = role === 'FINANCE';
+        const isVendor = role === 'VENDOR';
+        const isStaff = role === 'STAFF_VEHICLE_DISPATCH';
+
+        let restrictedPages = [];
+        if (isFinance || isVendor) {
+            restrictedPages = ['shift-management.html', 'users.html', 'master.html'];
+        } else if (isStaff) {
+            restrictedPages = ['users.html', 'master.html'];
+        }
+
+        let manageableUserRoles = [];
+        if (role === 'DEVELOPER') {
+            manageableUserRoles = ['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR', 'FINANCE', 'VENDOR', 'STAFF_VEHICLE_DISPATCH'];
+        } else if (role === 'OWNER' || role === 'ADMIN') {
+            manageableUserRoles = ['OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR', 'FINANCE', 'VENDOR', 'STAFF_VEHICLE_DISPATCH'];
+        } else if (role === 'MANAGER' || role === 'ASISTEN_MANAGER') {
+            manageableUserRoles = ['SUPERVISOR', 'STAFF_VEHICLE_DISPATCH', 'FINANCE', 'VENDOR'];
+        } else if (role === 'SUPERVISOR') {
+            manageableUserRoles = ['STAFF_VEHICLE_DISPATCH', 'VENDOR'];
+        }
+
+        const restrictedSet = new Set(restrictedPages.map(p => p.toLowerCase()));
+
+        return {
+            role,
+            isSuperAdmin,
+            isManagerial,
+            isPrivileged,
+            isFinance,
+            isVendor,
+            isStaff,
+            restrictedPages,
+            canAccessPage(pageHref) {
+                const clean = String(pageHref || '').split('?')[0].split('#')[0].split('/').pop().toLowerCase().trim();
+                if (!clean) return true;
+                const normalized = clean.includes('.') ? clean : `${clean}.html`;
+                return !restrictedSet.has(normalized);
+            },
+            canDeleteOperational: isPrivileged,
+            canWriteSLA: !isVendor && !isFinance,
+            canWriteMonitoring: !isFinance,
+            canFinishMonitoring: !isVendor && !isFinance,
+            canWriteTrouble: !isFinance,
+            canUploadExcel: !isVendor && !isFinance,
+            canManageUsers: isPrivileged,
+            manageableUserRoles,
+            canManageTargetRole(targetRoleRaw) {
+                if (!isPrivileged) return false;
+                const normTarget = jntNormalizeRoleKey(targetRoleRaw);
+                return manageableUserRoles.includes(normTarget);
+            },
+            canEditSettings: isPrivileged
+        };
     }
 
-    // Vendor focus: Dashboard, Monitoring 4 Jam, SLA Vendor, Trouble & Laka, Report & Export, Profile
-    const restrictedPagesForVendor = ['users.html', 'master.html', 'shift-management.html', 'settings.html'];
-    if (isVendorRole && !isSuperAdminRole && restrictedPagesForVendor.includes(pageName)) {
-        alert(`⚠️ Akses Dibatasi: Role Vendor tidak memiliki akses ke halaman ${pageName}.\nAnda telah diarahkan kembali ke Dashboard.`);
-        window.location.href = 'dashboard.html';
-        return;
+    function jntApplyRoleUIVisibility(roleOverride) {
+        const perms = jntGetRolePermissions(roleOverride);
+        if (perms.role) {
+            document.documentElement.setAttribute('data-jnt-role', perms.role);
+        }
+
+        const setHidden = (el, hide) => {
+            if (!el) return;
+            if (hide) {
+                el.classList.add('rbac-hidden');
+                el.setAttribute('aria-hidden', 'true');
+            } else {
+                el.classList.remove('rbac-hidden');
+                el.removeAttribute('aria-hidden');
+            }
+        };
+
+        // 1. Sembunyikan menu Sidebar untuk halaman yang tidak diizinkan
+        document.querySelectorAll('.sidebar-nav a[href]').forEach(link => {
+            const href = link.getAttribute('href') || '';
+            if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
+            const allowed = perms.canAccessPage(href);
+            const navLi = link.closest('li.nav-item');
+            setHidden(navLi || link, !allowed);
+        });
+
+        // 2. Sembunyikan tombol / fitur aksi yang tidak diizinkan
+        const toggleSelectors = (selectors, allowed) => {
+            selectors.forEach(sel => {
+                document.querySelectorAll(sel).forEach(el => setHidden(el, !allowed));
+            });
+        };
+
+        toggleSelectors([
+            '#btn-bulk-del-outbound', '#btn-bulk-del-return', '#btn-bulk-del-mon',
+            '#btn-delete-incident', '.btn-sla-action.btn-delete', '.btn-icon-delete-sq',
+            '.btn-delete-trouble-row', '.btn-delete-master-trip'
+        ], perms.canDeleteOperational);
+
+        toggleSelectors([
+            '#btn-input-keberangkatan', '#btn-update-sla-outbound',
+            '#btn-input-balikan', '#btn-update-sla-return',
+            '.btn-sla-action.btn-edit'
+        ], perms.canWriteSLA);
+
+        toggleSelectors(['.btn-finish-action'], perms.canFinishMonitoring);
+        toggleSelectors(['#btn-open-checkin-modal', '#btn-add-monitoring'], perms.canWriteMonitoring);
+        toggleSelectors(['#btn-report-incident', '#btn-dt-add-photo', '#btn-open-update-status', '#btn-close-incident'], perms.canWriteTrouble);
+        toggleSelectors(['#btn-open-import-tab', '#tab-btn-upload', '#tab-content-upload'], perms.canUploadExcel);
+        toggleSelectors(['#card-route-sla-settings', '.route-sla-settings-card'], perms.canEditSettings);
+
+        // 3. Filter opsi Role di User Management sesuai hierarki akun yang login
+        if (perms.canManageUsers) {
+            ['usr-role', 'edit-usr-role'].forEach(selectId => {
+                const sel = document.getElementById(selectId);
+                if (!sel) return;
+                Array.from(sel.options).forEach(opt => {
+                    const optNorm = jntNormalizeRoleKey(opt.value);
+                    const canSelect = perms.manageableUserRoles.includes(optNorm);
+                    opt.hidden = !canSelect;
+                    opt.disabled = !canSelect;
+                });
+                if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) {
+                    const firstAllowed = Array.from(sel.options).find(o => !o.disabled);
+                    if (firstAllowed) sel.value = firstAllowed.value;
+                }
+            });
+        }
+
+        return perms;
     }
 
-    const restrictedPagesForStaffDispatch = ['master.html', 'users.html', 'settings.html'];
-    if ((roleUpper.includes('STAFF') || roleUpper.includes('DISPATCH') || roleUpper.includes('OPERATOR')) && !isAllowedForUsersPage && restrictedPagesForStaffDispatch.includes(pageName)) {
-        alert(`⚠️ Akses Dibatasi: Peran Staff Vehicle Dispatch tidak memiliki wewenang untuk mengakses halaman ${pageName}.\nAnda telah diarahkan kembali ke Dashboard.`);
+    window.jntGetRolePermissions = jntGetRolePermissions;
+    window.jntApplyRoleUIVisibility = jntApplyRoleUIVisibility;
+
+    // PERMISSION MATRIX ROUTE GUARD (9 ROLES — Selaras 100% dengan UI Visibility)
+    const activePerms = jntApplyRoleUIVisibility(activeRole);
+    const isSuperAdminRole = activePerms.isSuperAdmin;
+    const isManagerialRole = activePerms.isManagerial;
+    const isFinanceRole = activePerms.isFinance;
+    const isVendorRole = activePerms.isVendor;
+    const isAllowedForUsersPage = activePerms.canManageUsers;
+
+    if (!publicPages.includes(pageName) && !activePerms.canAccessPage(pageName)) {
+        let guardMsg = `Akun Anda tidak memiliki wewenang untuk mengakses halaman ${pageName}.`;
+        if (pageName === 'users.html') {
+            guardMsg = 'Halaman User Management hanya dapat diakses oleh Developer, Owner, Admin, Manager, Asisten Manager, dan Supervisor.';
+        } else if (isFinanceRole) {
+            guardMsg = `Role Finance tidak memiliki akses ke halaman ${pageName}.`;
+        } else if (isVendorRole) {
+            guardMsg = `Role Vendor tidak memiliki akses ke halaman ${pageName}.`;
+        }
+        if (typeof window.jntQueueFlashAlert === 'function') {
+            window.jntQueueFlashAlert('Akses Dibatasi', guardMsg, 'warning');
+        }
         window.location.href = 'dashboard.html';
         return;
     }
@@ -1352,7 +1705,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // PHASE 1: GLOBAL UI INTERACTIVITY REMEDIATION
     // =========================================================================
 
-    // 1. Mobile Hamburger Menu & Sidebar Drawer
+    // 1. Desktop Collapsible Sidebar & Mobile Hamburger Drawer
     const sidebarPanel = document.querySelector('.sidebar-panel');
     let sidebarBackdrop = document.querySelector('.sidebar-backdrop');
     if (!sidebarBackdrop) {
@@ -1361,28 +1714,98 @@ document.addEventListener('DOMContentLoaded', () => {
         document.body.appendChild(sidebarBackdrop);
     }
 
+    const SIDEBAR_COLLAPSED_KEY = 'jnt_sidebar_collapsed';
     const hamburgerBtns = document.querySelectorAll('.hamburger-btn');
+
+    const syncHamburgerButtonState = () => {
+        const isDesktop = window.innerWidth > 992;
+        const isVisible = isDesktop
+            ? !document.documentElement.classList.contains('sidebar-collapsed')
+            : Boolean(sidebarPanel && sidebarPanel.classList.contains('mobile-open'));
+        const label = isVisible ? 'Sembunyikan Menu Sidebar' : 'Tampilkan Menu Sidebar';
+        hamburgerBtns.forEach(btn => {
+            btn.setAttribute('aria-label', label);
+            btn.setAttribute('title', label);
+            btn.setAttribute('aria-expanded', isVisible ? 'true' : 'false');
+        });
+    };
+
+    // Pulihkan status sidebar desktop dari localStorage jika belum dipasang di <head>
+    try {
+        if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1') {
+            document.documentElement.classList.add('sidebar-collapsed');
+        }
+    } catch (_) { }
+
+    syncHamburgerButtonState();
+
     hamburgerBtns.forEach(btn => {
-        btn.setAttribute('aria-label', 'Buka / Tutup Menu Navigasi');
-        btn.setAttribute('aria-expanded', 'false');
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
             if (!sidebarPanel) return;
-            const isOpen = sidebarPanel.classList.toggle('mobile-open');
-            sidebarBackdrop.classList.toggle('active', isOpen);
-            btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+
+            if (window.innerWidth > 992) {
+                const isCollapsed = document.documentElement.classList.toggle('sidebar-collapsed');
+                try {
+                    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, isCollapsed ? '1' : '0');
+                } catch (_) { }
+                syncHamburgerButtonState();
+                // Trigger resize setelah transisi lebar agar grafik Chart.js & sticky header tabel menyesuaikan
+                setTimeout(() => {
+                    window.dispatchEvent(new Event('resize'));
+                    if (typeof window.updateSLATableStickyFreeze === 'function') {
+                        window.updateSLATableStickyFreeze();
+                    }
+                }, 260);
+            } else {
+                const isOpen = sidebarPanel.classList.toggle('mobile-open');
+                sidebarBackdrop.classList.toggle('active', isOpen);
+                syncHamburgerButtonState();
+            }
         });
     });
+
+    const collapseDesktopSidebar = () => {
+        if (!sidebarPanel || window.innerWidth <= 992) return;
+        if (!document.documentElement.classList.contains('sidebar-collapsed')) {
+            document.documentElement.classList.add('sidebar-collapsed');
+            try {
+                localStorage.setItem(SIDEBAR_COLLAPSED_KEY, '1');
+            } catch (_) { }
+            syncHamburgerButtonState();
+            setTimeout(() => {
+                window.dispatchEvent(new Event('resize'));
+                if (typeof window.updateSLATableStickyFreeze === 'function') {
+                    window.updateSLATableStickyFreeze();
+                }
+            }, 260);
+        }
+    };
 
     const closeMobileSidebar = () => {
         if (sidebarPanel && sidebarPanel.classList.contains('mobile-open')) {
             sidebarPanel.classList.remove('mobile-open');
             sidebarBackdrop.classList.remove('active');
-            hamburgerBtns.forEach(btn => btn.setAttribute('aria-expanded', 'false'));
+            syncHamburgerButtonState();
         }
     };
 
     sidebarBackdrop.addEventListener('click', closeMobileSidebar);
+    window.addEventListener('resize', syncHamburgerButtonState);
+
+    // Auto-hide sidebar saat pengguna mengklik sembarang area di luar sidebar & tombol hamburger
+    document.addEventListener('click', (e) => {
+        if (!sidebarPanel || !e || !e.target) return;
+        const clickedInsideSidebar = typeof sidebarPanel.contains === 'function' && sidebarPanel.contains(e.target);
+        const clickedHamburger = typeof e.target.closest === 'function' && Boolean(e.target.closest('.hamburger-btn'));
+        if (clickedInsideSidebar || clickedHamburger) return;
+
+        if (window.innerWidth > 992) {
+            collapseDesktopSidebar();
+        } else {
+            closeMobileSidebar();
+        }
+    }, true);
 
     if (sidebarPanel) {
         sidebarPanel.querySelectorAll('.sidebar-nav a').forEach(link => {
@@ -1394,60 +1817,36 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 2. Topbar User Profile Chip Dropdown Menu
-    const userChipEls = document.querySelectorAll('.inc-user-chip, #topbar-user-chip-btn');
-    userChipEls.forEach(chip => {
-        if (chip.parentElement && !chip.parentElement.classList.contains('topbar-user-wrapper')) {
-            const wrapper = document.createElement('div');
-            wrapper.className = 'topbar-user-wrapper';
-            chip.parentNode.insertBefore(wrapper, chip);
-            wrapper.appendChild(chip);
-
-            const dropdown = document.createElement('div');
-            dropdown.className = 'topbar-user-dropdown';
-            dropdown.innerHTML = `
-                <div class="dropdown-user-header"></div>
-                <a href="profile.html" class="dropdown-nav-item">
-                    <span>👤</span> Profil Saya
-                </a>
-                <a href="settings.html" class="dropdown-nav-item">
-                    <span>⚙️</span> Pengaturan Sistem
-                </a>
-                <button type="button" class="dropdown-nav-item logout-item btn-dropdown-logout">
-                    <span>🚪</span> Keluar Akun
-                </button>
-            `;
-            wrapper.appendChild(dropdown);
-            jntRenderDropdownHeader(dropdown);
-
-            chip.setAttribute('role', 'button');
-            chip.setAttribute('aria-haspopup', 'true');
-            chip.setAttribute('aria-expanded', 'false');
-
-            chip.addEventListener('click', (e) => {
-                e.stopPropagation();
-                document.querySelectorAll('.topbar-user-dropdown.show').forEach(d => {
-                    if (d !== dropdown) d.classList.remove('show');
-                });
-                // Selalu render ulang dari sesi terbaru sebelum ditampilkan
-                jntRenderDropdownHeader(dropdown);
-                const isShown = dropdown.classList.toggle('show');
-                chip.setAttribute('aria-expanded', isShown ? 'true' : 'false');
-            });
-
-            const logoutBtn = dropdown.querySelector('.btn-dropdown-logout');
-            if (logoutBtn) {
-                const handleLogout = (e) => {
-                    if (e && e.preventDefault) e.preventDefault();
-                    if (e && e.stopPropagation) e.stopPropagation();
-                    dropdown.classList.remove('show');
-                    performLogout();
-                };
-                logoutBtn.onclick = handleLogout;
-                logoutBtn.addEventListener('click', handleLogout);
-            }
-        }
+    // 2. Hapus sisa Topbar User Chip (redudan dengan sidebar) & tambahkan menu Keluar Akun di Sidebar
+    document.querySelectorAll('.topbar-user-wrapper, .inc-user-chip, #topbar-user-chip-btn').forEach(el => {
+        el.remove();
     });
+
+    const sidebarNavUl = document.querySelector('.sidebar-nav ul');
+    if (sidebarNavUl && !sidebarNavUl.querySelector('.nav-item-logout')) {
+        const logoutLi = document.createElement('li');
+        logoutLi.className = 'nav-item nav-item-logout';
+        logoutLi.innerHTML = `
+            <button type="button" class="nav-link nav-link-logout btn-logout-action" id="sidebar-btn-logout" title="Keluar Akun">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                    <polyline points="16 17 21 12 16 7"></polyline>
+                    <line x1="21" y1="12" x2="9" y2="12"></line>
+                </svg>
+                <span>Keluar Akun</span>
+            </button>
+        `;
+        sidebarNavUl.appendChild(logoutLi);
+        const sidebarLogoutBtn = logoutLi.querySelector('#sidebar-btn-logout');
+        if (sidebarLogoutBtn) {
+            sidebarLogoutBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (window.innerWidth <= 992) closeMobileSidebar();
+                performLogout();
+            });
+        }
+    }
 
     const sidebarUserCard = document.getElementById('sidebar-user-card-btn');
     if (sidebarUserCard) {
@@ -1456,25 +1855,10 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Close Dropdown and Drawer on Click Outside or Escape
-    document.addEventListener('click', (e) => {
-        if (!e.target.closest('.topbar-user-wrapper')) {
-            document.querySelectorAll('.topbar-user-dropdown.show').forEach(d => {
-                d.classList.remove('show');
-                const triggerChip = d.parentElement?.querySelector('.inc-user-chip');
-                if (triggerChip) triggerChip.setAttribute('aria-expanded', 'false');
-            });
-        }
-    });
-
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+            collapseDesktopSidebar();
             closeMobileSidebar();
-            document.querySelectorAll('.topbar-user-dropdown.show').forEach(d => {
-                d.classList.remove('show');
-                const triggerChip = d.parentElement?.querySelector('.inc-user-chip');
-                if (triggerChip) triggerChip.setAttribute('aria-expanded', 'false');
-            });
         }
     });
 
@@ -1553,10 +1937,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Global Click Delegation for Modals & Trigger Buttons
     document.addEventListener('click', (e) => {
         if (!e || !e.target || typeof e.target.closest !== 'function') return;
-        const btn = e.target.closest('button, .btn, .modal-close-btn, .btn-dropdown-logout');
+        const btn = e.target.closest('button, .btn, .modal-close-btn');
         if (!btn) return;
 
-        if (btn.classList.contains('btn-dropdown-logout') || btn.id === 'btn-logout' || btn.classList.contains('btn-logout-action') || btn.textContent.includes('Keluar Akun')) {
+        if (btn.id === 'btn-logout' || btn.classList.contains('btn-logout-action') || btn.textContent.includes('Keluar Akun')) {
             performLogout();
             return;
         }
@@ -1595,8 +1979,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     card.style.display = 'block'; // Display gracefully while highlighting
                 }
             });
-        } else if (btn.classList.contains('btn-st-red') || (btn.classList.contains('btn-st-outline') && text.includes('Simpan'))) {
-            alert('✅ Pengaturan Berhasil Disimpan: Perubahan sistem telah disimpan ke profil.');
+        } else if (btnId === 'btn-save-general-settings') {
+            window.showToastNotification('Pengaturan Disimpan', 'Informasi umum sistem berhasil disimpan ke profil.', 'success');
         } else if (btn.classList.contains('btn-data-action')) {
             if (text.includes('Export') && !btnId) {
                 const dummyData = { system: "J&T Express TMS", date: new Date().toISOString() };
@@ -1685,8 +2069,114 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // ----------------------------------------------------
         // 3. REAL-TIME NOTIFICATION CENTER BELL WIDGET
-        // Profesional dropdown panel — no more alert()
+        // Persistent Read/Unread State + Cross-Menu & Cross-Tab Sync
         // ----------------------------------------------------
+        const _NOTIF_READ_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 hari
+        let _notifActiveCategory = 'ALL';
+        let _latestAlerts = [];
+
+        function jntGetNotifReadKey() {
+            const uname = String(sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_active_username') || 'guest')
+                .toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+            return `jnt_notif_read_ids_v1_${uname || 'guest'}`;
+        }
+
+        function jntReadNotifMap() {
+            try {
+                if (typeof localStorage === 'undefined') return {};
+                const raw = localStorage.getItem(jntGetNotifReadKey());
+                if (!raw) return {};
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== 'object') return {};
+                const nowMs = Date.now();
+                const cleaned = {};
+                let pruned = false;
+                Object.entries(parsed).forEach(([id, ts]) => {
+                    const numTs = Number(ts) || 0;
+                    if (numTs > 0 && (nowMs - numTs) <= _NOTIF_READ_TTL_MS) {
+                        cleaned[id] = numTs;
+                    } else {
+                        pruned = true;
+                    }
+                });
+                if (pruned) {
+                    localStorage.setItem(jntGetNotifReadKey(), JSON.stringify(cleaned));
+                }
+                return cleaned;
+            } catch (_) {
+                return {};
+            }
+        }
+
+        function jntSaveNotifReadMap(map) {
+            try {
+                if (typeof localStorage === 'undefined') return;
+                localStorage.setItem(jntGetNotifReadKey(), JSON.stringify(map || {}));
+            } catch (_) { }
+        }
+
+        function jntGetAlertKey(alertObj) {
+            if (!alertObj) return '';
+            if (alertObj.id) return String(alertObj.id);
+            return `${alertObj.category || 'GEN'}|${alertObj.title || ''}|${alertObj.message || ''}`;
+        }
+
+        function jntGetUnreadAlertsCount(alertsList, readMapOverride) {
+            const list = Array.isArray(alertsList) ? alertsList : [];
+            const rMap = readMapOverride || jntReadNotifMap();
+            let unread = 0;
+            list.forEach(a => {
+                const k = jntGetAlertKey(a);
+                if (k && !rMap[k]) unread++;
+            });
+            return unread;
+        }
+
+        function jntSyncNotifBadges(alertsList) {
+            const list = Array.isArray(alertsList) ? alertsList : _latestAlerts;
+            const unreadCount = jntGetUnreadAlertsCount(list);
+            const displayCount = unreadCount > 99 ? '99+' : String(unreadCount);
+
+            document.querySelectorAll('.inc-bell-badge').forEach(badge => {
+                badge.textContent = displayCount;
+                badge.classList.toggle('jnt-badge-zero', unreadCount === 0);
+            });
+            const headerBadge = document.getElementById('jnt-notif-count-badge');
+            if (headerBadge) {
+                headerBadge.textContent = displayCount;
+                headerBadge.classList.toggle('jnt-badge-zero', unreadCount === 0);
+            }
+            const markAllBtn = document.getElementById('jnt-notif-mark-all');
+            if (markAllBtn) {
+                markAllBtn.disabled = unreadCount === 0;
+            }
+            return unreadCount;
+        }
+
+        function jntMarkNotifRead(alertKey) {
+            if (!alertKey) return 0;
+            const rMap = jntReadNotifMap();
+            if (!rMap[alertKey]) {
+                rMap[alertKey] = Date.now();
+                jntSaveNotifReadMap(rMap);
+            }
+            return jntSyncNotifBadges(_latestAlerts);
+        }
+
+        function jntMarkAllNotifsRead() {
+            const rMap = jntReadNotifMap();
+            const nowMs = Date.now();
+            _latestAlerts.forEach(a => {
+                const k = jntGetAlertKey(a);
+                if (k) rMap[k] = nowMs;
+            });
+            jntSaveNotifReadMap(rMap);
+            jntSyncNotifBadges(_latestAlerts);
+            const panel = document.getElementById('jnt-notif-panel');
+            if (panel && panel.classList.contains('open')) {
+                jntRenderNotifItems(_latestAlerts);
+            }
+        }
 
         // Inject Notification Center Panel (once)
         function jntEnsureNotifPanel() {
@@ -1705,33 +2195,30 @@ document.addEventListener('DOMContentLoaded', () => {
                             <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
                         </svg>
                         <span>Pusat Notifikasi</span>
-                        <span class="jnt-notif-count-badge" id="jnt-notif-count-badge">0</span>
+                        <span class="jnt-notif-count-badge jnt-badge-zero" id="jnt-notif-count-badge">0</span>
                     </div>
                     <div class="jnt-notif-header-actions">
-                        <button class="jnt-notif-mark-all" id="jnt-notif-mark-all" title="Tandai semua sudah dibaca">
+                        <button type="button" class="jnt-notif-mark-all" id="jnt-notif-mark-all" title="Tandai semua sudah dibaca">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14">
                                 <polyline points="20 6 9 17 4 12"/>
                             </svg>
                             Baca Semua
                         </button>
-                        <button class="jnt-notif-close-btn" id="jnt-notif-close-btn" aria-label="Tutup notifikasi">
+                        <button type="button" class="jnt-notif-close-btn" id="jnt-notif-close-btn" aria-label="Tutup notifikasi">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="16" height="16">
                                 <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
                             </svg>
                         </button>
                     </div>
                 </div>
-                <div class="jnt-notif-body" id="jnt-notif-body">
-                    <!-- Populated dynamically -->
-                </div>
+                <div class="jnt-notif-body" id="jnt-notif-body"></div>
                 <div class="jnt-notif-footer">
-                    <span class="jnt-notif-footer-text">Real-time • Diperbarui otomatis</span>
-                    <span class="jnt-notif-live-dot"></span>
+                    <span class="jnt-notif-footer-text">Real-time • Sinkron di semua menu</span>
+                    <span class="jnt-notif-live-dot" aria-hidden="true"></span>
                 </div>
             `;
             document.body.appendChild(panel);
 
-            // Backdrop
             const backdrop = document.createElement('div');
             backdrop.id = 'jnt-notif-backdrop';
             backdrop.className = 'jnt-notif-backdrop';
@@ -1740,37 +2227,36 @@ document.addEventListener('DOMContentLoaded', () => {
 
             document.getElementById('jnt-notif-close-btn').addEventListener('click', jntCloseNotifPanel);
             document.getElementById('jnt-notif-mark-all').addEventListener('click', () => {
-                document.querySelectorAll('.jnt-notif-item.unread').forEach(el => el.classList.remove('unread'));
-                document.getElementById('jnt-notif-count-badge').textContent = '0';
-                document.querySelectorAll('.inc-bell-badge').forEach(b => { b.textContent = '0'; b.classList.add('jnt-badge-zero'); });
+                jntMarkAllNotifsRead();
             });
 
             return panel;
         }
 
-        let _notifActiveCategory = 'ALL';
-
         function jntRenderNotifItems(alertsList) {
             const body = document.getElementById('jnt-notif-body');
-            const badge = document.getElementById('jnt-notif-count-badge');
             if (!body) return;
 
+            const list = Array.isArray(alertsList) ? alertsList : [];
+            const readMap = jntReadNotifMap();
+            jntSyncNotifBadges(list);
+
             const filtered = _notifActiveCategory === 'ALL'
-                ? alertsList
-                : alertsList.filter(a => (a.category || '') === _notifActiveCategory);
+                ? list
+                : list.filter(a => (a.category || '') === _notifActiveCategory);
 
-            if (badge) badge.textContent = alertsList.length;
-
-            const count4H = alertsList.filter(a => a.category === 'CHECKIN_4H').length;
-            const countTrb = alertsList.filter(a => a.category === 'TROUBLE').length;
-            const countSla = alertsList.filter(a => a.category === 'SLA').length;
+            const countUnreadByCat = (cat) => list.filter(a => (cat === 'ALL' || a.category === cat) && !readMap[jntGetAlertKey(a)]).length;
+            const unreadAll = countUnreadByCat('ALL');
+            const unread4H = countUnreadByCat('CHECKIN_4H');
+            const unreadTrb = countUnreadByCat('TROUBLE');
+            const unreadSla = countUnreadByCat('SLA');
 
             const filterTabsHtml = `
-                <div style="display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid rgba(148,163,184,0.18);overflow-x:auto;background:rgba(15,23,42,0.02);">
-                    <button type="button" class="jnt-notif-tab-btn ${_notifActiveCategory === 'ALL' ? 'active' : ''}" data-ncat="ALL" style="border:1px solid ${_notifActiveCategory === 'ALL' ? '#E30613' : '#CBD5E1'};background:${_notifActiveCategory === 'ALL' ? '#E30613' : 'transparent'};color:${_notifActiveCategory === 'ALL' ? '#FFF' : '#64748B'};border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;">Semua (${alertsList.length})</button>
-                    <button type="button" class="jnt-notif-tab-btn ${_notifActiveCategory === 'CHECKIN_4H' ? 'active' : ''}" data-ncat="CHECKIN_4H" style="border:1px solid ${_notifActiveCategory === 'CHECKIN_4H' ? '#E30613' : '#CBD5E1'};background:${_notifActiveCategory === 'CHECKIN_4H' ? '#E30613' : 'transparent'};color:${_notifActiveCategory === 'CHECKIN_4H' ? '#FFF' : '#64748B'};border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;">⏱️ Check-in 4H (${count4H})</button>
-                    <button type="button" class="jnt-notif-tab-btn ${_notifActiveCategory === 'TROUBLE' ? 'active' : ''}" data-ncat="TROUBLE" style="border:1px solid ${_notifActiveCategory === 'TROUBLE' ? '#E30613' : '#CBD5E1'};background:${_notifActiveCategory === 'TROUBLE' ? '#E30613' : 'transparent'};color:${_notifActiveCategory === 'TROUBLE' ? '#FFF' : '#64748B'};border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;">🚨 Trouble (${countTrb})</button>
-                    <button type="button" class="jnt-notif-tab-btn ${_notifActiveCategory === 'SLA' ? 'active' : ''}" data-ncat="SLA" style="border:1px solid ${_notifActiveCategory === 'SLA' ? '#E30613' : '#CBD5E1'};background:${_notifActiveCategory === 'SLA' ? '#E30613' : 'transparent'};color:${_notifActiveCategory === 'SLA' ? '#FFF' : '#64748B'};border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;">⏰ SLA (${countSla})</button>
+                <div class="jnt-notif-tabs">
+                    <button type="button" class="jnt-notif-tab-btn ${_notifActiveCategory === 'ALL' ? 'active' : ''}" data-ncat="ALL">Semua (${unreadAll})</button>
+                    <button type="button" class="jnt-notif-tab-btn ${_notifActiveCategory === 'CHECKIN_4H' ? 'active' : ''}" data-ncat="CHECKIN_4H">⏱️ Check-in 4H (${unread4H})</button>
+                    <button type="button" class="jnt-notif-tab-btn ${_notifActiveCategory === 'TROUBLE' ? 'active' : ''}" data-ncat="TROUBLE">🚨 Trouble (${unreadTrb})</button>
+                    <button type="button" class="jnt-notif-tab-btn ${_notifActiveCategory === 'SLA' ? 'active' : ''}" data-ncat="SLA">⏰ SLA (${unreadSla})</button>
                 </div>
             `;
 
@@ -1778,10 +2264,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 body.innerHTML = filterTabsHtml + `
                     <div class="jnt-notif-empty">
                         <div class="jnt-notif-empty-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="40" height="40">
                                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
                                 <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-                                <line x1="1" y1="1" x2="23" y2="23" stroke-width="1.5"/>
                             </svg>
                         </div>
                         <p class="jnt-notif-empty-title">Semua Aman!</p>
@@ -1795,7 +2280,16 @@ document.addEventListener('DOMContentLoaded', () => {
                     'success': { icon: '✅', cls: 'success' },
                 };
                 const now = new Date();
-                body.innerHTML = filterTabsHtml + filtered.map((a, i) => {
+                // Urutkan yang belum dibaca di bagian atas
+                const sorted = [...filtered].sort((a, b) => {
+                    const aRead = readMap[jntGetAlertKey(a)] ? 1 : 0;
+                    const bRead = readMap[jntGetAlertKey(b)] ? 1 : 0;
+                    return aRead - bRead;
+                });
+
+                body.innerHTML = filterTabsHtml + sorted.map((a) => {
+                    const alertKey = jntGetAlertKey(a);
+                    const isUnread = !readMap[alertKey];
                     const level = (a.level || a.type || 'info').toLowerCase();
                     const meta = iconMap[level] || iconMap['info'];
                     const timeAgo = a.timestamp
@@ -1809,22 +2303,22 @@ document.addEventListener('DOMContentLoaded', () => {
                         })()
                         : 'Baru saja';
                     return `
-                        <div class="jnt-notif-item unread ${meta.cls}" data-idx="${i}" data-link="${jntEscapeHtml(a.link || '')}" style="cursor:pointer;">
+                        <div class="jnt-notif-item ${isUnread ? 'unread' : 'is-read'} ${meta.cls}" data-alert-key="${jntEscapeHtml(alertKey)}" data-link="${jntEscapeHtml(a.link || '')}">
                             <div class="jnt-notif-item-icon">${meta.icon}</div>
                             <div class="jnt-notif-item-content">
                                 <div class="jnt-notif-item-title">${jntEscapeHtml(a.title || 'Notifikasi Sistem')}</div>
                                 <div class="jnt-notif-item-msg">${jntEscapeHtml(a.message || '')}</div>
-                                <div class="jnt-notif-item-time" style="display:flex;justify-content:space-between;align-items:center;">
-                                    <span style="display:inline-flex;align-items:center;gap:4px;">
+                                <div class="jnt-notif-item-time">
+                                    <span class="jnt-notif-time-meta">
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="11" height="11">
                                             <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
                                         </svg>
-                                        ${timeAgo}
+                                        ${timeAgo}${!isUnread ? ' • Dibaca' : ''}
                                     </span>
-                                    ${a.link ? `<span style="color:#E30613;font-weight:700;font-size:11px;">Tindak Lanjuti &rarr;</span>` : ''}
+                                    ${a.link ? `<span class="jnt-notif-item-cta">Tindak Lanjuti &rarr;</span>` : ''}
                                 </div>
                             </div>
-                            <span class="jnt-notif-unread-dot"></span>
+                            <span class="jnt-notif-unread-dot" aria-hidden="true"></span>
                         </div>`;
                 }).join('');
             }
@@ -1833,19 +2327,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 btn.addEventListener('click', (e) => {
                     e.stopPropagation();
                     _notifActiveCategory = btn.getAttribute('data-ncat') || 'ALL';
-                    jntRenderNotifItems(alertsList);
+                    jntRenderNotifItems(list);
                 });
             });
 
             body.querySelectorAll('.jnt-notif-item').forEach(item => {
                 item.addEventListener('click', () => {
+                    const alertKey = item.getAttribute('data-alert-key') || '';
+                    jntMarkNotifRead(alertKey);
                     item.classList.remove('unread');
-                    const remaining = body.querySelectorAll('.jnt-notif-item.unread').length;
-                    if (badge) badge.textContent = remaining;
-                    document.querySelectorAll('.inc-bell-badge').forEach(b => { b.textContent = remaining; });
+                    item.classList.add('is-read');
                     const targetLink = item.getAttribute('data-link');
                     if (targetLink) {
                         window.location.href = targetLink;
+                    } else {
+                        jntRenderNotifItems(_latestAlerts);
                     }
                 });
             });
@@ -1855,7 +2351,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const panel = jntEnsureNotifPanel();
             jntRenderNotifItems(alertsList);
             panel.classList.add('open');
-            document.getElementById('jnt-notif-backdrop').classList.add('open');
+            const bd = document.getElementById('jnt-notif-backdrop');
+            if (bd) bd.classList.add('open');
         }
 
         function jntCloseNotifPanel() {
@@ -1865,29 +2362,66 @@ document.addEventListener('DOMContentLoaded', () => {
             if (backdrop) backdrop.classList.remove('open');
         }
 
+        window.jntMarkNotifRead = jntMarkNotifRead;
+        window.jntMarkAllNotifsRead = jntMarkAllNotifsRead;
+        window.jntGetUnreadNotifCount = () => jntGetUnreadAlertsCount(_latestAlerts);
+
         // Close on Escape
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') jntCloseNotifPanel();
         });
 
-        const notifBells = document.querySelectorAll('.inc-notif-bell');
-        let _latestAlerts = [];
+        // Sinkronisasi status sudah-dibaca secara real-time antar tab browser
+        window.addEventListener('storage', (ev) => {
+            if (ev && ev.key === jntGetNotifReadKey()) {
+                jntSyncNotifBadges(_latestAlerts);
+                const panel = document.getElementById('jnt-notif-panel');
+                if (panel && panel.classList.contains('open')) {
+                    jntRenderNotifItems(_latestAlerts);
+                }
+            }
+        });
+
+        // Pastikan setiap halaman yang memiliki .inc-top-right selalu punya ikon lonceng notifikasi
+        const ensureNotifBellInHeader = () => {
+            let bells = document.querySelectorAll('.inc-notif-bell');
+            if (bells.length === 0) {
+                const topRight = document.querySelector('.inc-top-right');
+                if (topRight) {
+                    const bell = document.createElement('div');
+                    bell.className = 'inc-notif-bell';
+                    bell.innerHTML = `
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                        </svg>
+                        <span class="inc-bell-badge jnt-badge-zero">0</span>
+                    `;
+                    const logoutBtn = topRight.querySelector('#btn-logout');
+                    if (logoutBtn) topRight.insertBefore(bell, logoutBtn);
+                    else topRight.appendChild(bell);
+                    bells = document.querySelectorAll('.inc-notif-bell');
+                }
+            }
+            return bells;
+        };
+
+        const notifBells = ensureNotifBellInHeader();
 
         JNTFirebaseService.subscribeNotifications((alertsList) => {
-            _latestAlerts = alertsList;
-            notifBells.forEach(bell => {
-                const badge = bell.querySelector('.inc-bell-badge');
-                if (badge) {
-                    badge.textContent = alertsList.length;
-                    badge.classList.toggle('jnt-badge-zero', alertsList.length === 0);
-                }
-            });
+            _latestAlerts = Array.isArray(alertsList) ? alertsList : [];
+            jntSyncNotifBadges(_latestAlerts);
+            const panel = document.getElementById('jnt-notif-panel');
+            if (panel && panel.classList.contains('open')) {
+                jntRenderNotifItems(_latestAlerts);
+            }
         });
 
         notifBells.forEach(bell => {
-            bell.style.cursor = 'pointer';
             bell.setAttribute('role', 'button');
+            bell.setAttribute('tabindex', '0');
             bell.setAttribute('aria-label', 'Buka Pusat Notifikasi');
+            bell.setAttribute('title', 'Pusat Notifikasi');
             bell.onclick = (e) => {
                 e.stopPropagation();
                 const panel = document.getElementById('jnt-notif-panel');
@@ -1895,6 +2429,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     jntCloseNotifPanel();
                 } else {
                     jntOpenNotifPanel(_latestAlerts);
+                }
+            };
+            bell.onkeydown = (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    bell.onclick(e);
                 }
             };
         });
@@ -3301,40 +3841,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
-    // Toast notification helper
-    window.showToastNotification = (title, message, type = 'success', duration = 4000) => {
-        let container = document.getElementById('jnt-toast-container');
-        if (!container) {
-            container = document.createElement('div');
-            container.id = 'jnt-toast-container';
-            container.className = 'jnt-toast-container';
-            document.body.appendChild(container);
-        }
-
-        const toast = document.createElement('div');
-        toast.className = `jnt-toast-item toast-${type}`;
-
-        const iconSvg = type === 'success'
-            ? `<svg viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.5" style="width:22px;height:22px;flex-shrink:0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>`
-            : `<svg viewBox="0 0 24 24" fill="none" stroke="#3B82F6" stroke-width="2.5" style="width:22px;height:22px;flex-shrink:0;"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>`;
-
-        toast.innerHTML = `
-            ${iconSvg}
-            <div style="flex:1;">
-                <strong style="font-size:13.5px; display:block; color:#FFF; font-weight:700; margin-bottom:2px;">${title}</strong>
-                <span style="font-size:12px; color:#94A3B8; line-height:1.4; display:block;">${message}</span>
-            </div>
-            <button type="button" style="background:none; border:none; color:#64748B; cursor:pointer; font-size:16px;" onclick="this.parentElement.remove()">&times;</button>
-        `;
-
-        container.appendChild(toast);
-
-        setTimeout(() => {
-            toast.style.opacity = '0';
-            toast.style.transform = 'translateX(40px)';
-            setTimeout(() => toast.remove(), 300);
-        }, duration);
-    };
+    // Toast notification helper dikelola terpusat oleh initUnifiedAlertSystem() di bagian atas app.js
 
     // Rich Interactive Modal Action for SLA Input Success
     window.showSLASuccessModal = (data) => {
@@ -4090,11 +4597,28 @@ document.addEventListener('DOMContentLoaded', () => {
                                 ${jntEscapeHtml(item.lokasiKejadian || '-')}
                             </td>
                             <td class="col-center"><span class="badge-status ${badgeClass}" style="font-size: 10.5px; padding: 2px 8px;">${jntEscapeHtml(item.status || 'OPEN')}</span></td>
-                            <td class="col-center"><button type="button" class="btn-view-eye" data-incident-id="${safeId}" title="Lihat Detail Kejadian">👁️</button></td>
+                            <td class="col-center">
+                                <div style="display:inline-flex; align-items:center; justify-content:center; gap:5px;">
+                                    <button type="button" class="btn-view-eye" data-incident-id="${safeId}" title="Lihat Detail Kejadian">👁️</button>
+                                    ${jntGetRolePermissions().canDeleteOperational ? `<button type="button" class="btn-icon-delete-sq btn-delete-trouble-row" data-incident-id="${safeId}" title="Hapus Data Trouble &amp; Laka">🗑️</button>` : ''}
+                                </div>
+                            </td>
                         </tr>
                     `;
                 }).join('');
             }
+
+            // Bind Delete Row Button Click Events
+            tbody.querySelectorAll('.btn-delete-trouble-row').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const id = btn.getAttribute('data-incident-id');
+                    const target = allTroublesCache.find(t => (t.id === id || t.incidentId === id));
+                    if (target) {
+                        handleDeleteTroubleIncident(target);
+                    }
+                });
+            });
 
             // Bind Row Click Events
             tbody.querySelectorAll('tr[data-incident-id]').forEach(tr => {
@@ -4494,6 +5018,91 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         }
 
+        function resetTroubleDetailPanel() {
+            selectedIncident = null;
+            const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+            setText('dt-incident-code', '-');
+            setText('dt-incident-route', '-');
+            setText('dt-incident-waktu', '-');
+            setText('dt-incident-lokasi', '-');
+            setText('dt-incident-vendor', '-');
+            setText('dt-incident-plat', '-');
+            setText('dt-incident-driver', '-');
+            setText('dt-incident-driver-phone', '-');
+            setText('dt-incident-driver2', '-');
+            setText('dt-incident-jenis', '-');
+            setText('dt-incident-keterangan', 'Pilih kejadian pada tabel untuk melihat detail.');
+            setText('dt-incident-reporter', '-');
+            const badge1 = document.getElementById('dt-header-status-badge');
+            const badge2 = document.getElementById('dt-incident-status');
+            if (badge1) { badge1.className = 'badge-status orange-outline'; badge1.textContent = '-'; }
+            if (badge2) { badge2.className = 'badge-status orange-outline'; badge2.textContent = '-'; }
+            const g1 = document.getElementById('dt-incident-gallery-kejadian');
+            const g2 = document.getElementById('dt-incident-gallery-selesai');
+            const tl = document.getElementById('dt-incident-timeline');
+            if (g1) g1.innerHTML = '<div style="font-size: 11px; color: #94A3B8; text-align: center; padding: 8px; width: 100%;">Belum ada foto kejadian</div>';
+            if (g2) g2.innerHTML = '<div style="font-size: 11px; color: #94A3B8; text-align: center; padding: 8px; width: 100%;">Belum ada foto bukti selesai</div>';
+            if (tl) tl.innerHTML = '<div style="font-size: 11px; color: #94A3B8; text-align: center; padding: 10px;">Belum ada log penanganan</div>';
+        }
+
+        async function handleDeleteTroubleIncident(target) {
+            if (!target) return;
+            const role = (sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim();
+            const allowedRoles = ['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR'];
+            if (!allowedRoles.includes(role)) {
+                alert('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT yang dapat menghapus data Trouble & Laka.');
+                return;
+            }
+
+            const incId = target.incidentId || target.id;
+            const kodeLabel = target.kodeTugas && target.kodeTugas !== '-' ? target.kodeTugas : incId;
+            const platLabel = target.platNomor || '-';
+            const jenisLabel = target.kategoriTrouble || target.jenis || 'Trouble & Laka';
+            const isActive = target.status !== 'SUDAH SELESAI' && target.status !== 'SELESAI' && target.status !== 'RESOLVED';
+
+            const confirmMsg = `⚠️ HAPUS DATA TROUBLE & LAKA\n\n` +
+                `• Kode Tugas: ${kodeLabel}\n` +
+                `• Plat Nomor: ${platLabel}\n` +
+                `• Kejadian: ${jenisLabel}\n\n` +
+                (isActive && target.kodeTugas && target.kodeTugas !== '-'
+                    ? `Status armada pada SLA & Monitoring 4 Jam akan dipulihkan dari KENDALA jika tidak ada laporan aktif lain.\n\n`
+                    : '') +
+                `Apakah Anda yakin ingin menghapus data kejadian ini secara permanen?`;
+
+            if (!confirm(confirmMsg)) return;
+
+            try {
+                await JNTFirebaseService.deleteTroubleIncident(incId);
+                allTroublesCache = allTroublesCache.filter(t => t && t.id !== incId && t.incidentId !== incId);
+                if (selectedIncident && (selectedIncident.id === incId || selectedIncident.incidentId === incId)) {
+                    if (allTroublesCache.length > 0) {
+                        populateTroubleDetail(allTroublesCache[0]);
+                    } else {
+                        resetTroubleDetailPanel();
+                    }
+                }
+                renderTroubleKPIs(allTroublesCache);
+                renderTroubleTable();
+                if (typeof window.showToastNotification === 'function') {
+                    window.showToastNotification('🗑️ DATA DIHAPUS', `Laporan Trouble & Laka (${kodeLabel} • ${platLabel}) berhasil dihapus.`, 'success');
+                }
+            } catch (err) {
+                alert(`❌ Gagal menghapus data Trouble & Laka: ${err.message || err}`);
+            }
+        }
+
+        // Hapus Data Kejadian Button (Detail Panel)
+        const btnDeleteIncident = document.getElementById('btn-delete-incident');
+        if (btnDeleteIncident) {
+            btnDeleteIncident.addEventListener('click', () => {
+                if (!selectedIncident) {
+                    alert('Pilih kejadian terlebih dahulu dari tabel.');
+                    return;
+                }
+                handleDeleteTroubleIncident(selectedIncident);
+            });
+        }
+
         // Subscribe to Trouble Data
         JNTFirebaseService.subscribeTroubles((list) => {
             allTroublesCache = list;
@@ -4829,6 +5438,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 btnToggleStatus.className = isActive ? 'btn-red-outline-full' : 'btn-white-outline-full';
             }
 
+            // Sembunyikan tombol aksi manajemen akun jika role target berada di luar wewenang hierarki user login
+            const canManageSelectedUser = jntGetRolePermissions().canManageTargetRole(u.role);
+            ['btn-edit-user-action', 'btn-reset-password-action', 'btn-toggle-active-user-action', 'btn-delete-user-action'].forEach(btnId => {
+                const el = document.getElementById(btnId);
+                if (!el) return;
+                if (canManageSelectedUser) {
+                    el.classList.remove('rbac-hidden');
+                    el.removeAttribute('aria-hidden');
+                } else {
+                    el.classList.add('rbac-hidden');
+                    el.setAttribute('aria-hidden', 'true');
+                }
+            });
+
             // Sinkronkan Riwayat Aktivitas & Login User dari Audit Logs & Active Sessions Nyata
             const histContainer = document.getElementById('usr-login-history-list');
             if (histContainer) {
@@ -4975,11 +5598,12 @@ document.addEventListener('DOMContentLoaded', () => {
                             <td>${statusHtml}</td>
                             <td>${safeLastLogin}</td>
                             <td class="col-center">
+                                ${jntGetRolePermissions().canManageTargetRole(u.role) ? `
                                 <div class="user-actions-row">
                                     <button type="button" class="btn-action-sm btn-table-edit-user" data-uname="${safeUname}" title="Edit User">✏️</button>
                                     <button type="button" class="btn-action-sm btn-table-reset-pass" data-uname="${safeUname}" title="Reset Password">🔓</button>
                                     <button type="button" class="btn-action-sm btn-table-delete-user" data-uname="${safeUname}" title="Hapus Akun Permanen" style="color: #EF4444;">🗑️</button>
-                                </div>
+                                </div>` : `<span style="color:#94A3B8;font-size:11px;" title="Akun di luar wewenang role Anda">🔒</span>`}
                             </td>
                         </tr>
                     `;
@@ -5854,3 +6478,178 @@ document.addEventListener('DOMContentLoaded', () => {
         document.documentElement.style.setProperty('--primary-red', savedThemeColor);
     }
 });
+
+// ============================================================================
+// ⚡ GLOBAL FLOATING BACKGROUND JOB PROGRESS DOCK (LINTAS MENU)
+// Menampilkan progres Upload Excel & Hapus Armada di pojok kanan bawah pada
+// seluruh halaman agar user bisa berpindah menu dengan aman sampai 100% selesai.
+// ============================================================================
+(function initGlobalBackgroundJobsDock() {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const p = String(window.location.pathname || '').toLowerCase();
+    if (p.endsWith('/index.html') || p === '/' || p === '') return;
+
+    const DOCK_ID = 'jnt-bg-jobs-dock';
+    const MIN_KEY = 'jnt_bg_dock_minimized';
+    let _isMinimized = false;
+    try { _isMinimized = sessionStorage.getItem(MIN_KEY) === '1'; } catch (_) { }
+
+    function escHtml(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function ensureDockEl() {
+        let dock = document.getElementById(DOCK_ID);
+        if (!dock && document.body) {
+            dock = document.createElement('div');
+            dock.id = DOCK_ID;
+            dock.className = 'jnt-bg-dock hidden';
+            dock.setAttribute('role', 'status');
+            dock.setAttribute('aria-live', 'polite');
+            document.body.appendChild(dock);
+
+            dock.addEventListener('click', async (e) => {
+                const btn = e.target && e.target.closest ? e.target.closest('[data-bg-action]') : null;
+                if (!btn) return;
+                const action = btn.getAttribute('data-bg-action');
+                const jobId = btn.getAttribute('data-job-id');
+                if (action === 'toggle-min') {
+                    _isMinimized = !_isMinimized;
+                    try { sessionStorage.setItem(MIN_KEY, _isMinimized ? '1' : '0'); } catch (_) { }
+                    if (window.JNTBackgroundJobs) {
+                        const jobs = await window.JNTBackgroundJobs.getJobSummaries();
+                        renderDock(jobs);
+                    }
+                    return;
+                }
+                if (!window.JNTBackgroundJobs || !jobId) return;
+                if (action === 'cancel') {
+                    if (confirm('Hentikan proses latar belakang ini? Data yang sudah tersimpan tetap aman.')) {
+                        await window.JNTBackgroundJobs.cancelJob(jobId);
+                    }
+                } else if (action === 'retry') {
+                    await window.JNTBackgroundJobs.retryFailedJob(jobId);
+                } else if (action === 'dismiss') {
+                    await window.JNTBackgroundJobs.dismissJob(jobId);
+                }
+            });
+        }
+        return dock;
+    }
+
+    function renderDock(jobs) {
+        const dock = ensureDockEl();
+        if (!dock) return;
+        const list = Array.isArray(jobs) ? jobs : [];
+        if (list.length === 0) {
+            dock.classList.add('hidden');
+            dock.innerHTML = '';
+            return;
+        }
+
+        dock.classList.remove('hidden');
+        const runningList = list.filter(j => j.status === 'running');
+        const primaryJob = runningList[0] || list[0];
+        const primaryPct = primaryJob.total > 0 ? Math.min(100, Math.round((primaryJob.processed / primaryJob.total) * 100)) : 0;
+
+        if (_isMinimized) {
+            const pillIcon = runningList.length > 0 ? '⏳' : (primaryJob.status === 'completed' ? '✅' : '⚠️');
+            const pillText = runningList.length > 0
+                ? `${primaryPct}% • ${primaryJob.type === 'EXCEL_IMPORT' ? 'Upload Excel' : 'Hapus Armada'} (${primaryJob.processed}/${primaryJob.total})`
+                : `${primaryJob.status === 'completed' ? 'Selesai 100%' : 'Status Proses'} (${list.length})`;
+            dock.classList.add('is-minimized');
+            dock.innerHTML = `
+                <button type="button" class="jnt-bg-dock-pill" data-bg-action="toggle-min" title="Klik untuk melihat detail progres">
+                    <span class="jnt-bg-pill-icon">${pillIcon}</span>
+                    <span class="jnt-bg-pill-text">${escHtml(pillText)}</span>
+                    <span class="jnt-bg-pill-chevron">▲</span>
+                </button>`;
+            return;
+        }
+
+        dock.classList.remove('is-minimized');
+        const headerTitle = runningList.length > 0
+            ? `Proses Latar Belakang (${runningList.length} Aktif)`
+            : 'Status Proses Latar Belakang';
+
+        const cardsHtml = list.slice(0, 4).map(j => {
+            const pct = j.total > 0 ? Math.min(100, Math.round((j.processed / j.total) * 100)) : 0;
+            const isImport = j.type === 'EXCEL_IMPORT';
+            const icon = isImport ? '📤' : '🗑️';
+            let statusCls = 'is-running';
+            let statusText = `${pct}%`;
+            let subText = `${j.processed} / ${j.total} data terkonfirmasi • Aman pindah menu`;
+
+            if (j.status === 'completed') {
+                statusCls = 'is-done';
+                statusText = '100% Selesai';
+                subText = isImport
+                    ? `Seluruh ${j.successCount} data tersimpan ke Cloud Firestore.`
+                    : `Seluruh ${j.successCount} data berhasil dihapus.`;
+            } else if (j.status === 'completed_with_errors') {
+                statusCls = 'is-warn';
+                statusText = 'Sebagian Gagal';
+                subText = `${j.successCount} berhasil, ${j.errorCount} gagal.${j.lastError ? ' ' + j.lastError : ''}`;
+            } else if (j.status === 'failed') {
+                statusCls = 'is-error';
+                statusText = 'Gagal';
+                subText = j.lastError || `0 berhasil, ${j.errorCount} gagal.`;
+            } else if (j.status === 'cancelled') {
+                statusCls = 'is-cancelled';
+                statusText = 'Dihentikan';
+                subText = `Berhenti di ${j.processed} / ${j.total} data (${j.successCount} selesai).`;
+            } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                statusCls = 'is-warn';
+                statusText = 'Menunggu Internet';
+                subText = `Tertahan di ${j.processed} / ${j.total} data. Akan lanjut otomatis saat online.`;
+            }
+
+            let actionsHtml = '';
+            if (j.status === 'running') {
+                actionsHtml = `<button type="button" class="jnt-bg-btn jnt-bg-btn-cancel" data-bg-action="cancel" data-job-id="${escHtml(j.id)}">Hentikan</button>`;
+            } else {
+                if (j.failedCount > 0) {
+                    actionsHtml += `<button type="button" class="jnt-bg-btn jnt-bg-btn-retry" data-bg-action="retry" data-job-id="${escHtml(j.id)}">🔄 Ulangi Gagal (${j.failedCount})</button>`;
+                }
+                actionsHtml += `<button type="button" class="jnt-bg-btn jnt-bg-btn-dismiss" data-bg-action="dismiss" data-job-id="${escHtml(j.id)}">Tutup</button>`;
+            }
+
+            return `
+                <div class="jnt-bg-job-item ${statusCls}">
+                    <div class="jnt-bg-job-top">
+                        <span class="jnt-bg-job-title" title="${escHtml(j.label)}">${icon} ${escHtml(j.label)}</span>
+                        <span class="jnt-bg-job-badge ${statusCls}">${escHtml(statusText)}</span>
+                    </div>
+                    <div class="jnt-bg-progress-track">
+                        <div class="jnt-bg-progress-fill ${statusCls}" style="width:${j.status === 'completed' ? 100 : pct}%;"></div>
+                    </div>
+                    <div class="jnt-bg-job-bottom">
+                        <span class="jnt-bg-job-sub" title="${escHtml(subText)}">${escHtml(subText)}</span>
+                        <div class="jnt-bg-job-actions">${actionsHtml}</div>
+                    </div>
+                </div>`;
+        }).join('');
+
+        dock.innerHTML = `
+            <div class="jnt-bg-dock-header">
+                <span class="jnt-bg-dock-heading">${runningList.length > 0 ? '<span class="jnt-bg-pulse-dot"></span>' : '✅'} ${escHtml(headerTitle)}</span>
+                <button type="button" class="jnt-bg-dock-min-btn" data-bg-action="toggle-min" title="Perkecil panel">▼</button>
+            </div>
+            <div class="jnt-bg-dock-body">${cardsHtml}</div>`;
+    }
+
+    window.addEventListener('jnt_bg_jobs_updated', (ev) => {
+        const jobs = ev && ev.detail && Array.isArray(ev.detail.jobs) ? ev.detail.jobs : [];
+        renderDock(jobs);
+    });
+
+    document.addEventListener('DOMContentLoaded', () => {
+        if (window.JNTBackgroundJobs && typeof window.JNTBackgroundJobs.getJobSummaries === 'function') {
+            window.JNTBackgroundJobs.getJobSummaries().then(renderDock).catch(() => { });
+        }
+    });
+})();

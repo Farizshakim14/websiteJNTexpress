@@ -17,10 +17,14 @@
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
         if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
         const _fs = localStorage.getItem('jnt_setting-font-size');
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
         const _den = localStorage.getItem('jnt_setting-density');
         if (_den) document.documentElement.classList.add('density-' + _den);
+        const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
+        const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
+        if (_normR) document.documentElement.setAttribute('data-jnt-role', _normR);
         document.addEventListener('DOMContentLoaded', function () {
             var uName = sessionStorage.getItem('jnt_active_username') || '';
             var uRole = sessionStorage.getItem('jnt_user_role') || '';
@@ -240,15 +244,7 @@
                                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
                                 <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
                             </svg>
-                            <span class="inc-bell-badge">5</span>
-                        </div>
-                        <div class="inc-user-chip" id="topbar-user-chip-btn">
-                            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
-                                alt="User Avatar" class="inc-avatar-img">
-                            <div class="inc-user-meta">
-                                <span class="inc-user-name"> <span class="inc-user-chevron">▾</span></span>
-                                <span class="inc-user-role"> </span>
-                            </div>
+                            <span class="inc-bell-badge jnt-badge-zero">0</span>
                         </div>
                     </div>
                 </header>
@@ -379,6 +375,103 @@
 
                 </div>
 
+                <!-- Card 3: Pengaturan Estimasi Sampai per Rute (Full Width — Khusus Admin / Management / SPV) -->
+                <div class="settings-card route-sla-settings-card" id="card-route-sla-settings" style="margin-top: 20px;">
+                    <div class="settings-card-header route-sla-header">
+                        <div class="st-title-wrap">
+                            <span class="st-icon orange">⏱️</span>
+                            <div>
+                                <h3 class="st-title">Pengaturan Estimasi Sampai per Rute (SLA)</h3>
+                                <span class="rsla-subtitle">Atur target waktu Keberangkatan, Balikan, dan Roundtrip (format <strong>HH:MM</strong>) tiap rute. Perubahan otomatis sinkron ke SLA Vendor, Monitoring 4 Jam, Dashboard &amp; Report.</span>
+                            </div>
+                        </div>
+                        <div class="rsla-header-actions">
+                            <span class="rsla-stat-pill" id="rsla-total-badge">91 Rute</span>
+                            <span class="rsla-stat-pill custom hidden" id="rsla-custom-badge">0 Diubah</span>
+                            <button type="button" class="btn-rsla-outline" id="btn-rsla-toggle-add">+ Tambah Rute</button>
+                            <button type="button" class="btn-rsla-outline warn" id="btn-rsla-reset-all" title="Kembalikan seluruh rute ke nilai default resmi J&amp;T">↺ Reset Default</button>
+                            <button type="button" class="btn-st-red" id="btn-rsla-save-all">💾 Simpan Semua</button>
+                        </div>
+                    </div>
+
+                    <div class="st-card-body" style="gap: 14px;">
+                        <!-- Inline Form Tambah Rute Baru -->
+                        <div id="rsla-add-panel" class="rsla-add-panel hidden">
+                            <div class="rsla-add-grid">
+                                <div class="form-group-st">
+                                    <label for="rsla-new-tlc">TLC / Nama Kota</label>
+                                    <input type="text" id="rsla-new-tlc" placeholder="Contoh: BANYUWANGI">
+                                </div>
+                                <div class="form-group-st">
+                                    <label for="rsla-new-code">Kode Trip &amp; Armada</label>
+                                    <input type="text" id="rsla-new-code" placeholder="Contoh: BWX FUSO">
+                                </div>
+                                <div class="form-group-st">
+                                    <label for="rsla-new-out">Keberangkatan (HH:MM)</label>
+                                    <input type="text" id="rsla-new-out" placeholder="24:00" value="16:00">
+                                </div>
+                                <div class="form-group-st">
+                                    <label for="rsla-new-ret">Balikan (HH:MM)</label>
+                                    <input type="text" id="rsla-new-ret" placeholder="24:00" value="16:00">
+                                </div>
+                                <div class="form-group-st">
+                                    <label for="rsla-new-rt">Roundtrip (HH:MM)</label>
+                                    <input type="text" id="rsla-new-rt" placeholder="48:00" value="32:00">
+                                </div>
+                            </div>
+                            <div class="rsla-add-footer">
+                                <button type="button" class="btn-rsla-outline" id="btn-rsla-cancel-add">Batal</button>
+                                <button type="button" class="btn-st-red" id="btn-rsla-confirm-add">✓ Tambahkan &amp; Simpan Rute</button>
+                            </div>
+                        </div>
+
+                        <!-- Filter Toolbar -->
+                        <div class="rsla-toolbar">
+                            <div class="rsla-toolbar-left">
+                                <input type="text" id="rsla-search-input" class="rsla-search-input"
+                                    placeholder="🔍 Cari rute, kota, atau kode trip (mis: BANDUNG, BDO, FUSO, CDD)...">
+                                <select id="rsla-fleet-filter" class="rsla-select">
+                                    <option value="ALL">Semua Armada</option>
+                                    <option value="CDD">CDD</option>
+                                    <option value="FUSO">FUSO</option>
+                                    <option value="G MAX">G MAX</option>
+                                    <option value="CUSTOM">Hanya yang Diubah</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- Editable Route SLA Table -->
+                        <div class="rsla-table-wrap">
+                            <table class="rsla-table" id="table-route-sla-settings">
+                                <thead>
+                                    <tr>
+                                        <th style="width: 44px; text-align: center;">No</th>
+                                        <th style="min-width: 130px;">TLC / Rute</th>
+                                        <th style="min-width: 135px;">Kode Trip</th>
+                                        <th style="width: 135px; text-align: center;">Keberangkatan<br><small>(HH:MM)</small></th>
+                                        <th style="width: 135px; text-align: center;">Balikan<br><small>(HH:MM)</small></th>
+                                        <th style="width: 135px; text-align: center;">Roundtrip<br><small>(HH:MM)</small></th>
+                                        <th style="min-width: 165px; text-align: center;">Estimasi Efektif<br><small>(Berangkat / Balikan)</small></th>
+                                        <th style="width: 96px; text-align: center;">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="rsla-tbody">
+                                    <tr>
+                                        <td colspan="8" style="text-align: center; padding: 24px; color: #94A3B8;">
+                                            Memuat daftar estimasi rute SLA...
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <div class="rsla-footer-note">
+                            <span id="rsla-visible-info">Menampilkan 0 rute</span>
+                            <span>💡 Format durasi menggunakan <strong>Jam:Menit</strong> (contoh: <code>5:30</code> = 5 jam 30 menit, <code>19:40</code> = 19 jam 40 menit). Perubahan otomatis sinkron ke semua menu.</span>
+                        </div>
+                    </div>
+                </div>
+
             </main>
         </div>
 
@@ -397,6 +490,356 @@
     <script src="firebase-config.js"></script>
     <script src="firebase-service.js"></script>
     <script src="app.js"></script>
+    <script>
+        // ====================================================================
+        // PENGATURAN ESTIMASI SAMPAI & SPARE WAKTU PER RUTE (SLA CONTROLLER)
+        // ====================================================================
+        document.addEventListener('DOMContentLoaded', () => {
+            if (typeof JNTFirebaseService === 'undefined' || !JNTFirebaseService.getEffectiveRouteSLACatalog) return;
+
+            const tbody = document.getElementById('rsla-tbody');
+            const searchInput = document.getElementById('rsla-search-input');
+            const fleetFilter = document.getElementById('rsla-fleet-filter');
+            const totalBadge = document.getElementById('rsla-total-badge');
+            const customBadge = document.getElementById('rsla-custom-badge');
+            const visibleInfo = document.getElementById('rsla-visible-info');
+            const btnSaveAll = document.getElementById('btn-rsla-save-all');
+            const btnResetAll = document.getElementById('btn-rsla-reset-all');
+            const btnToggleAdd = document.getElementById('btn-rsla-toggle-add');
+            const addPanel = document.getElementById('rsla-add-panel');
+            const btnCancelAdd = document.getElementById('btn-rsla-cancel-add');
+            const btnConfirmAdd = document.getElementById('btn-rsla-confirm-add');
+
+            let catalogList = [];
+            const dirtyEdits = new Map();
+
+            function esc(str) {
+                return String(str || '')
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;');
+            }
+
+            function isValidHHMM(str) {
+                const s = String(str || '').trim();
+                if (/^\d{1,3}:[0-5]\d$/.test(s)) return true;
+                const n = parseFloat(s.replace(',', '.'));
+                return !isNaN(n) && n > 0 && n <= 500;
+            }
+
+            function calcEffectiveText(outStr, retStr) {
+                const outH = JNTFirebaseService.parseDurationHHMMToHours(outStr);
+                const retH = JNTFirebaseService.parseDurationHHMMToHours(retStr);
+                const outFmt = JNTFirebaseService.formatHoursToHHMM(Math.max(0, !isNaN(outH) ? outH : 0));
+                const retFmt = JNTFirebaseService.formatHoursToHHMM(Math.max(0, !isNaN(retH) ? retH : 0));
+                return outFmt === retFmt ? outFmt : `${outFmt} / ${retFmt}`;
+            }
+
+            function getFleetBadgeClass(code) {
+                const u = String(code || '').toUpperCase();
+                if (u.includes('G MAX')) return 'gmax';
+                if (u.includes('CDD')) return 'cdd';
+                return 'fuso';
+            }
+
+            function getCurrentRowState(item) {
+                return dirtyEdits.get(item.code) || {
+                    tlc: item.tlc,
+                    code: item.code,
+                    outbound: item.outbound,
+                    return: item.return,
+                    roundtrip: item.roundtrip,
+                    spareMinutes: 0
+                };
+            }
+
+            function updateSaveAllButton() {
+                if (!btnSaveAll) return;
+                const dirtyCount = dirtyEdits.size;
+                btnSaveAll.textContent = dirtyCount > 0
+                    ? `💾 Simpan Perubahan (${dirtyCount})`
+                    : '💾 Simpan Semua';
+            }
+
+            function getFilteredList() {
+                const q = (searchInput?.value || '').trim().toUpperCase();
+                const fleet = (fleetFilter?.value || 'ALL').toUpperCase();
+                return catalogList.filter(item => {
+                    const isModified = item.isCustom || dirtyEdits.has(item.code);
+                    if (fleet === 'CUSTOM' && !isModified) return false;
+                    if (fleet !== 'ALL' && fleet !== 'CUSTOM') {
+                        if (!item.code.toUpperCase().includes(fleet)) return false;
+                    }
+                    if (q) {
+                        const hay = `${item.tlc} ${item.code}`.toUpperCase();
+                        if (!hay.includes(q)) return false;
+                    }
+                    return true;
+                });
+            }
+
+            function renderTable() {
+                if (!tbody) return;
+                const filtered = getFilteredList();
+                const customCount = catalogList.filter(r => r.isCustom).length;
+
+                if (totalBadge) totalBadge.textContent = `${catalogList.length} Rute`;
+                if (customBadge) {
+                    customBadge.textContent = `${customCount} Diubah`;
+                    customBadge.classList.toggle('hidden', customCount === 0);
+                }
+                if (visibleInfo) {
+                    visibleInfo.textContent = `Menampilkan ${filtered.length} dari ${catalogList.length} rute`;
+                }
+                updateSaveAllButton();
+
+                if (filtered.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 28px; color: #94A3B8;">Tidak ada rute yang cocok dengan pencarian / filter.</td></tr>';
+                    return;
+                }
+
+                tbody.innerHTML = filtered.map((item, idx) => {
+                    const st = getCurrentRowState(item);
+                    const isDirty = dirtyEdits.has(item.code);
+                    const effTxt = calcEffectiveText(st.outbound, st.return);
+                    const rowCls = [
+                        isDirty ? 'is-rsla-dirty' : '',
+                        item.isCustom ? 'is-rsla-custom' : ''
+                    ].filter(Boolean).join(' ');
+
+                    return `<tr class="${rowCls}" data-route-code="${esc(item.code)}">
+                        <td style="text-align: center; font-weight: 700; color: #64748B;">${idx + 1}</td>
+                        <td><strong style="font-size: 12.5px;">${esc(item.tlc)}</strong></td>
+                        <td><span class="rsla-fleet-badge ${getFleetBadgeClass(item.code)}">${esc(item.code)}</span></td>
+                        <td style="text-align: center;">
+                            <input type="text" class="rsla-time-input" data-field="outbound" value="${esc(st.outbound)}" placeholder="HH:MM" aria-label="Keberangkatan ${esc(item.code)}">
+                        </td>
+                        <td style="text-align: center;">
+                            <input type="text" class="rsla-time-input" data-field="return" value="${esc(st.return)}" placeholder="HH:MM" aria-label="Balikan ${esc(item.code)}">
+                        </td>
+                        <td style="text-align: center;">
+                            <input type="text" class="rsla-time-input" data-field="roundtrip" value="${esc(st.roundtrip)}" placeholder="HH:MM" aria-label="Roundtrip ${esc(item.code)}">
+                        </td>
+                        <td style="text-align: center;">
+                            <span class="rsla-effective-pill" data-eff-pill>${esc(effTxt)}</span>
+                        </td>
+                        <td style="text-align: center;">
+                            <div class="rsla-row-actions">
+                                <button type="button" class="btn-rsla-row save" data-row-action="save" title="Simpan estimasi rute ${esc(item.code)}">💾</button>
+                                <button type="button" class="btn-rsla-row reset" data-row-action="reset" title="Reset rute ${esc(item.code)} ke default">↺</button>
+                            </div>
+                        </td>
+                    </tr>`;
+                }).join('');
+            }
+
+            function loadCatalog() {
+                catalogList = JNTFirebaseService.getEffectiveRouteSLACatalog();
+                renderTable();
+            }
+
+            tbody?.addEventListener('input', (e) => {
+                const input = e.target;
+                const field = input.getAttribute('data-field');
+                if (!field) return;
+                const tr = input.closest('tr[data-route-code]');
+                if (!tr) return;
+                const code = tr.getAttribute('data-route-code');
+                const orig = catalogList.find(r => r.code === code);
+                if (!orig) return;
+
+                const cur = { ...getCurrentRowState(orig), spareMinutes: 0 };
+                cur[field] = input.value.trim();
+                input.classList.toggle('is-invalid', !isValidHHMM(cur[field]));
+                if ((field === 'outbound' || field === 'return') && isValidHHMM(cur.outbound) && isValidHHMM(cur.return)) {
+                    const outH = JNTFirebaseService.parseDurationHHMMToHours(cur.outbound);
+                    const retH = JNTFirebaseService.parseDurationHHMMToHours(cur.return);
+                    if (!isNaN(outH) && !isNaN(retH)) {
+                        cur.roundtrip = JNTFirebaseService.formatHoursToHHMM(outH + retH);
+                        const rtInp = tr.querySelector('input[data-field="roundtrip"]');
+                        if (rtInp) rtInp.value = cur.roundtrip;
+                    }
+                }
+
+                dirtyEdits.set(code, cur);
+                tr.classList.add('is-rsla-dirty');
+
+                const effPill = tr.querySelector('[data-eff-pill]');
+                if (effPill) {
+                    effPill.textContent = calcEffectiveText(cur.outbound, cur.return);
+                }
+                updateSaveAllButton();
+            });
+
+            tbody?.addEventListener('click', async (e) => {
+                const btn = e.target.closest('button[data-row-action]');
+                if (!btn) return;
+                const action = btn.getAttribute('data-row-action');
+                const tr = btn.closest('tr[data-route-code]');
+                if (!tr) return;
+                const code = tr.getAttribute('data-route-code');
+                const orig = catalogList.find(r => r.code === code);
+                if (!orig) return;
+
+                if (action === 'save') {
+                    const st = getCurrentRowState(orig);
+                    if (!isValidHHMM(st.outbound) || !isValidHHMM(st.return) || !isValidHHMM(st.roundtrip)) {
+                        alert(`❌ Format durasi untuk ${code} tidak valid. Gunakan format HH:MM (contoh: 5:30 atau 19:40).`);
+                        return;
+                    }
+                    btn.disabled = true;
+                    try {
+                        await JNTFirebaseService.saveRouteSLASetting(st);
+                        dirtyEdits.delete(code);
+                        loadCatalog();
+                        if (window.showToastNotification) {
+                            window.showToastNotification('✅ ESTIMASI DISIMPAN', `Estimasi rute ${code} (${calcEffectiveText(st.outbound, st.return)}) berhasil disimpan.`, 'success');
+                        }
+                    } catch (err) {
+                        alert(err.message || 'Gagal menyimpan estimasi rute.');
+                    } finally {
+                        btn.disabled = false;
+                    }
+                } else if (action === 'reset') {
+                    if (!confirm(`Kembalikan estimasi rute ${code} ke nilai default resmi?`)) return;
+                    try {
+                        await JNTFirebaseService.resetRouteSLAToDefault(code);
+                        dirtyEdits.delete(code);
+                        loadCatalog();
+                        if (window.showToastNotification) {
+                            window.showToastNotification('↺ RUTE DIRESET', `Estimasi rute ${code} dikembalikan ke default.`, 'info');
+                        }
+                    } catch (err) {
+                        alert(err.message || 'Gagal mereset rute.');
+                    }
+                }
+            });
+
+            btnSaveAll?.addEventListener('click', async () => {
+                const toSave = dirtyEdits.size > 0
+                    ? Array.from(dirtyEdits.values())
+                    : catalogList.filter(r => r.isCustom).map(r => getCurrentRowState(r));
+
+                if (toSave.length === 0) {
+                    if (window.showToastNotification) {
+                        window.showToastNotification('ℹ️ TIDAK ADA PERUBAHAN', 'Belum ada perubahan estimasi rute yang perlu disimpan.', 'info');
+                    }
+                    return;
+                }
+
+                for (const item of toSave) {
+                    if (!isValidHHMM(item.outbound) || !isValidHHMM(item.return) || !isValidHHMM(item.roundtrip)) {
+                        alert(`❌ Format durasi pada rute ${item.code} tidak valid. Gunakan format HH:MM (mis: 5:30).`);
+                        return;
+                    }
+                }
+
+                btnSaveAll.disabled = true;
+                btnSaveAll.textContent = '⏳ Menyimpan...';
+                try {
+                    const res = await JNTFirebaseService.saveRouteSLABatch(toSave);
+                    dirtyEdits.clear();
+                    loadCatalog();
+                    if (window.showToastNotification) {
+                        window.showToastNotification('💾 ESTIMASI SLA TERSIMPAN', `${res.savedCount} rute berhasil disimpan & disinkronkan ke Cloud Firestore.`, 'success');
+                    }
+                } catch (err) {
+                    alert(err.message || 'Gagal menyimpan perubahan estimasi rute.');
+                } finally {
+                    btnSaveAll.disabled = false;
+                    updateSaveAllButton();
+                }
+            });
+
+            btnResetAll?.addEventListener('click', async () => {
+                if (!confirm('⚠️ Kembalikan SELURUH estimasi rute ke tabel default resmi J&T Express?')) return;
+                try {
+                    await JNTFirebaseService.resetRouteSLAToDefault(null);
+                    dirtyEdits.clear();
+                    loadCatalog();
+                    if (window.showToastNotification) {
+                        window.showToastNotification('↺ SEMUA RUTE DIRESET', 'Seluruh estimasi rute telah dikembalikan ke nilai default resmi.', 'info');
+                    }
+                } catch (err) {
+                    alert(err.message || 'Gagal mereset seluruh rute.');
+                }
+            });
+
+            btnToggleAdd?.addEventListener('click', () => {
+                addPanel?.classList.toggle('hidden');
+            });
+            btnCancelAdd?.addEventListener('click', () => {
+                addPanel?.classList.add('hidden');
+            });
+
+            const newOutEl = document.getElementById('rsla-new-out');
+            const newRetEl = document.getElementById('rsla-new-ret');
+            const newRtEl = document.getElementById('rsla-new-rt');
+            const syncNewRt = () => {
+                if (!newOutEl || !newRetEl || !newRtEl) return;
+                if (isValidHHMM(newOutEl.value) && isValidHHMM(newRetEl.value)) {
+                    const oH = JNTFirebaseService.parseDurationHHMMToHours(newOutEl.value);
+                    const rH = JNTFirebaseService.parseDurationHHMMToHours(newRetEl.value);
+                    if (!isNaN(oH) && !isNaN(rH)) {
+                        newRtEl.value = JNTFirebaseService.formatHoursToHHMM(oH + rH);
+                    }
+                }
+            };
+            newOutEl?.addEventListener('input', syncNewRt);
+            newRetEl?.addEventListener('input', syncNewRt);
+
+            btnConfirmAdd?.addEventListener('click', async () => {
+                const tlc = (document.getElementById('rsla-new-tlc')?.value || '').trim().toUpperCase();
+                const rawCode = (document.getElementById('rsla-new-code')?.value || '').trim().toUpperCase();
+                const code = JNTFirebaseService.normalizeKontainerToFuso
+                    ? JNTFirebaseService.normalizeKontainerToFuso(rawCode)
+                    : rawCode.replace(/\b(KONTAINER|CONTAINER)\b/gi, 'FUSO');
+                const outbound = (newOutEl?.value || '').trim();
+                const ret = (newRetEl?.value || '').trim();
+                const roundtrip = (newRtEl?.value || '').trim();
+                const spareMinutes = 0;
+
+                if (!tlc || !code) {
+                    alert('Harap isi Nama Kota (TLC) dan Kode Trip terlebih dahulu.');
+                    return;
+                }
+                if (!isValidHHMM(outbound) || !isValidHHMM(ret) || !isValidHHMM(roundtrip)) {
+                    alert('Format waktu harus HH:MM (contoh: 5:30 atau 16:00).');
+                    return;
+                }
+
+                btnConfirmAdd.disabled = true;
+                try {
+                    await JNTFirebaseService.saveRouteSLASetting({ tlc, code, outbound, return: ret, roundtrip, spareMinutes });
+                    addPanel?.classList.add('hidden');
+                    if (document.getElementById('rsla-new-tlc')) document.getElementById('rsla-new-tlc').value = '';
+                    if (document.getElementById('rsla-new-code')) document.getElementById('rsla-new-code').value = '';
+                    loadCatalog();
+                    if (window.showToastNotification) {
+                        window.showToastNotification('✅ RUTE DITAMBAHKAN', `Rute ${code} (${tlc}) berhasil ditambahkan.`, 'success');
+                    }
+                } catch (err) {
+                    alert(err.message || 'Gagal menambahkan rute baru.');
+                } finally {
+                    btnConfirmAdd.disabled = false;
+                }
+            });
+
+            searchInput?.addEventListener('input', renderTable);
+            fleetFilter?.addEventListener('change', renderTable);
+
+            const canEditRouteSla = !window.jntGetRolePermissions || window.jntGetRolePermissions().canEditSettings;
+            if (!canEditRouteSla) return;
+
+            loadCatalog();
+            if (typeof JNTFirebaseService.syncRouteSLAOverridesFromCloud === 'function') {
+                JNTFirebaseService.syncRouteSLAOverridesFromCloud(true).then(() => {
+                    loadCatalog();
+                }).catch(() => { });
+            }
+        });
+    </script>
 </body>
 
 </html>

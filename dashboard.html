@@ -19,10 +19,14 @@
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
         if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
         const _fs = localStorage.getItem('jnt_setting-font-size');
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
         const _den = localStorage.getItem('jnt_setting-density');
         if (_den) document.documentElement.classList.add('density-' + _den);
+        const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
+        const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
+        if (_normR) document.documentElement.setAttribute('data-jnt-role', _normR);
         document.addEventListener('DOMContentLoaded', function () {
             var uName = sessionStorage.getItem('jnt_active_username') || '';
             var uRole = sessionStorage.getItem('jnt_user_role') || '';
@@ -242,15 +246,7 @@
                                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
                                 <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
                             </svg>
-                            <span class="inc-bell-badge">5</span>
-                        </div>
-                        <div class="inc-user-chip" id="topbar-user-chip-btn">
-                            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
-                                alt="User Avatar" class="inc-avatar-img">
-                            <div class="inc-user-meta">
-                                <span class="inc-user-name"> <span class="inc-user-chevron">▾</span></span>
-                                <span class="inc-user-role"> </span>
-                            </div>
+                            <span class="inc-bell-badge jnt-badge-zero">0</span>
                         </div>
                     </div>
                 </header>
@@ -593,7 +589,7 @@
 
             function extractFleetType(item) {
                 const combined = ((item.tipe || '') + ' ' + (item.jenisMobil || '') + ' ' + (item.tlc || '') + ' ' + (item.trip || '') + ' ' + (item.namaRute || '') + ' ' + (item.layanan || '')).toUpperCase();
-                if (combined.includes('KONTAINER') || combined.includes('CONTAINER')) return 'KONTAINER';
+                if (combined.includes('KONTAINER') || combined.includes('CONTAINER')) return 'FUSO';
                 if (combined.includes('WINGBOX')) return 'WINGBOX';
                 if (combined.includes('CDD') || combined.includes('ENGKEL')) return 'CDD';
                 if (combined.includes('CDE')) return 'CDE';
@@ -1233,6 +1229,11 @@
                     mergeAndEmit(JNTFirebaseService.getLocalStore('sla_outbound') || []);
                 }
             }
+
+            // Sinkronisasi Real-Time saat Estimasi SLA & Spare Waktu diubah dari Menu Pengaturan
+            window.addEventListener('jnt_route_sla_updated', function () {
+                updateExecutiveDashboard();
+            });
 
             // Tanggal & Jam Topbar dikelola terpusat oleh app.js
         } // end initDashboardPage

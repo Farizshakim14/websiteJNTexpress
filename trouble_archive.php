@@ -53,6 +53,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $saved = 0;
+    $deleted = 0;
+    $action = (string)($payload['action'] ?? 'upsert');
     if (flock($fp, LOCK_EX)) {
         $fSize = filesize($troubleFile);
         $store = [];
@@ -62,25 +64,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (is_array($dec)) $store = $dec;
         }
 
-        $items = [];
-        if (isset($payload['troubles']) && is_array($payload['troubles'])) {
-            $items = $payload['troubles'];
-        } elseif (isset($payload['incident']) && is_array($payload['incident'])) {
-            $items = [$payload['incident']];
-        } elseif (!empty($payload['incidentId']) || !empty($payload['id'])) {
-            $items = [$payload];
-        }
+        if ($action === 'delete') {
+            $idsToDelete = [];
+            if (!empty($payload['incidentId'])) $idsToDelete[] = trim((string)$payload['incidentId']);
+            if (!empty($payload['id'])) $idsToDelete[] = trim((string)$payload['id']);
+            if (isset($payload['incidentIds']) && is_array($payload['incidentIds'])) {
+                foreach ($payload['incidentIds'] as $rawId) {
+                    $tid = trim((string)$rawId);
+                    if ($tid !== '') $idsToDelete[] = $tid;
+                }
+            }
+            foreach (array_unique($idsToDelete) as $delId) {
+                if (isset($store[$delId])) {
+                    unset($store[$delId]);
+                    $deleted++;
+                }
+            }
+        } else {
+            $items = [];
+            if (isset($payload['troubles']) && is_array($payload['troubles'])) {
+                $items = $payload['troubles'];
+            } elseif (isset($payload['incident']) && is_array($payload['incident'])) {
+                $items = [$payload['incident']];
+            } elseif (!empty($payload['incidentId']) || !empty($payload['id'])) {
+                $items = [$payload];
+            }
 
-        foreach ($items as $inc) {
-            if (!is_array($inc)) continue;
-            $iid = trim((string)($inc['incidentId'] ?? $inc['id'] ?? ''));
-            if ($iid === '') continue;
-            $inc['id'] = $iid;
-            $inc['incidentId'] = $iid;
-            $inc['_archivedInHosting'] = true;
-            $existing = $store[$iid] ?? [];
-            $store[$iid] = array_merge($existing, $inc);
-            $saved++;
+            foreach ($items as $inc) {
+                if (!is_array($inc)) continue;
+                $iid = trim((string)($inc['incidentId'] ?? $inc['id'] ?? ''));
+                if ($iid === '') continue;
+                $inc['id'] = $iid;
+                $inc['incidentId'] = $iid;
+                $inc['_archivedInHosting'] = true;
+                $existing = $store[$iid] ?? [];
+                $store[$iid] = array_merge($existing, $inc);
+                $saved++;
+            }
         }
 
         ftruncate($fp, 0);
@@ -93,7 +113,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     echo json_encode([
         'success' => true,
-        'savedCount' => $saved
+        'savedCount' => $saved,
+        'deletedCount' => $deleted
     ]);
     exit;
 }

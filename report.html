@@ -18,10 +18,14 @@
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
         if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
         const _fs = localStorage.getItem('jnt_setting-font-size');
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
         const _den = localStorage.getItem('jnt_setting-density');
         if (_den) document.documentElement.classList.add('density-' + _den);
+        const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
+        const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
+        if (_normR) document.documentElement.setAttribute('data-jnt-role', _normR);
         document.addEventListener('DOMContentLoaded', function () {
             var uName = sessionStorage.getItem('jnt_active_username') || '';
             var uRole = sessionStorage.getItem('jnt_user_role') || '';
@@ -237,6 +241,13 @@
                         <div class="inc-date-chip" id="sh-top-date-chip">
                             <span class="jnt-chip-date" id="sh-top-date-text">📅 —</span>
                             <span class="jnt-chip-clock" id="sh-top-clock-text">--:--:-- WIB</span>
+                        </div>
+                        <div class="inc-notif-bell" role="button" tabindex="0" aria-label="Buka Pusat Notifikasi" title="Pusat Notifikasi">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                            </svg>
+                            <span class="inc-bell-badge jnt-badge-zero">0</span>
                         </div>
                         <button id="btn-open-export-modal" class="btn-inc-add" type="button"
                             onclick="document.getElementById('modal-export-filter').classList.remove('hidden')"
@@ -832,11 +843,15 @@
     <!-- Firebase Config & Service -->
     <script src="firebase-config.js"></script>
     <script src="firebase-service.js"></script>
+    <script src="sla-countdown-engine.js"></script>
     <script src="app.js"></script>
 
     <!-- REPORT & EXCEL UPLOAD ENGINE CONTROLLER SCRIPT -->
     <script>
         function switchReportTab(tabName) {
+            if (tabName === 'upload' && typeof window.jntGetRolePermissions === 'function' && !window.jntGetRolePermissions().canUploadExcel) {
+                tabName = 'sla';
+            }
             document.querySelectorAll('.btn-tab-report').forEach(btn => btn.classList.remove('active'));
             document.querySelectorAll('.report-tab-pane').forEach(pane => pane.classList.add('hidden'));
 
@@ -880,11 +895,61 @@
             }
         }
 
-        // Normalisasi Waktu Keberangkatan dari cell Excel ke format standar MM-DD-YYYY HH:mm
-        function normalizeExcelDepartureTime(raw) {
-            if (!raw) return '';
+        // Helper: Decode Excel Serial Date/Time secara presisi (UTC rounded math, bebas drift zona waktu & bebas bug -1 menit)
+        function decodeExcelSerialDateTime(serial, referenceDateStr = '', isArrival = false) {
+            if (typeof serial !== 'number' || isNaN(serial)) return '';
+            const pad = n => String(n).padStart(2, '0');
+
+            // 1. Time-only serial (0 < serial < 1, misal 0.3958333 = 09:30)
+            if (serial > 0 && serial < 1) {
+                const totalMin = Math.round(serial * 1440);
+                const hh = Math.floor(totalMin / 60) % 24;
+                const mm = totalMin % 60;
+                const refDate = (referenceDateStr && typeof window.jntParseDate === 'function')
+                    ? window.jntParseDate(referenceDateStr)
+                    : null;
+                const base = (refDate && !isNaN(refDate.getTime())) ? refDate : new Date();
+                const d = new Date(base.getFullYear(), base.getMonth(), base.getDate(), hh, mm, 0);
+                if (isArrival && refDate && d.getTime() < refDate.getTime()) {
+                    d.setDate(d.getDate() + 1);
+                }
+                return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+            }
+
+            // 2. Full Excel Date / DateTime serial (tahun 1982 s/d 2119)
+            if (serial >= 30000 && serial < 80000) {
+                const totalSec = Math.round((serial - 25569) * 86400);
+                const d = new Date(totalSec * 1000);
+                return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}-${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+            }
+            return '';
+        }
+
+        // Normalisasi Waktu Keberangkatan / Kedatangan dari cell Excel ke format standar MM-DD-YYYY HH:mm
+        function normalizeExcelDepartureTime(raw, options = {}) {
+            if (raw === null || raw === undefined || raw === '') return '';
+            const pad = n => String(n).padStart(2, '0');
+            const dateOrder = options.dateOrder || 'DMY'; // Standar Excel Indonesia: DD/MM/YYYY
+            const referenceDateStr = options.referenceDateStr || '';
+            const isArrival = Boolean(options.isArrival);
+
+            if (typeof raw === 'number') {
+                return decodeExcelSerialDateTime(raw, referenceDateStr, isArrival);
+            }
+
             if (raw instanceof Date && !isNaN(raw.getTime())) {
-                const pad = n => String(n).padStart(2, '0');
+                // Jika SheetJS menghasilkan tanggal epoch 1899/1900 (time-only cell), gabungkan dengan tanggal referensi
+                if (raw.getFullYear() <= 1900) {
+                    const refDate = (referenceDateStr && typeof window.jntParseDate === 'function')
+                        ? window.jntParseDate(referenceDateStr)
+                        : null;
+                    const base = (refDate && !isNaN(refDate.getTime())) ? refDate : new Date();
+                    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate(), raw.getHours(), raw.getMinutes(), 0);
+                    if (isArrival && refDate && d.getTime() < refDate.getTime()) {
+                        d.setDate(d.getDate() + 1);
+                    }
+                    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                }
                 const m = pad(raw.getMonth() + 1);
                 const d = pad(raw.getDate());
                 const y = raw.getFullYear();
@@ -892,37 +957,186 @@
                 const mm = pad(raw.getMinutes());
                 return `${m}-${d}-${y} ${hh}:${mm}`;
             }
-            if (typeof raw === 'number' && raw > 30000 && raw < 60000) {
-                // Serial Excel Date
-                const utc_days = Math.floor(raw - 25569);
-                const utc_value = utc_days * 86400;
-                const date_info = new Date(utc_value * 1000);
-                const fractional_day = raw - Math.floor(raw) + 0.0000001;
-                let total_seconds = Math.floor(86400 * fractional_day);
-                const seconds = total_seconds % 60;
-                total_seconds -= seconds;
-                const hours = Math.floor(total_seconds / (60 * 60));
-                const minutes = Math.floor(total_seconds / 60) % 60;
-                date_info.setHours(hours, minutes, seconds);
-                return normalizeExcelDepartureTime(date_info);
-            }
-            const s = String(raw).trim();
-            if (/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(s)) {
+
+            let s = String(raw).trim();
+            if (!s || /^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a|#n\/a|#value!|#ref!|#div\/0!)$/i.test(s)) {
                 return '';
             }
-            if (/^\d{1,2}[:.]\d{2}$/.test(s)) {
-                // Hanya jam: tambahkan tanggal hari ini (MM-DD-YYYY HH:mm)
-                const now = new Date();
-                const pad = n => String(n).padStart(2, '0');
-                const m = pad(now.getMonth() + 1);
-                const d = pad(now.getDate());
-                const y = now.getFullYear();
-                return `${m}-${d}-${y} ${s.replace('.', ':')}`;
+            // Bersihkan label WIB / spasi ganda
+            s = s.replace(/\s*\(?\b(?:WIB|WITA|WIT|UTC\+7|GMT\+7)\b\)?/gi, '').replace(/\s+/g, ' ').trim();
+
+            // Jika string adalah angka serial Excel murni (misal "46327.98819" atau "0.39583")
+            if (/^\d+(?:\.\d+)?$/.test(s)) {
+                const numVal = parseFloat(s);
+                const decoded = decodeExcelSerialDateTime(numVal, referenceDateStr, isArrival);
+                if (decoded) return decoded;
             }
+
+            // Hanya jam (misal "09:30", "9.30", "23.43", "09:30:00", "9:30 AM")
+            const timeOnlyMatch = s.match(/^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?\s*(AM|PM)?$/i);
+            if (timeOnlyMatch) {
+                let hh = parseInt(timeOnlyMatch[1], 10);
+                const mm = parseInt(timeOnlyMatch[2], 10);
+                const ap = (timeOnlyMatch[4] || '').toUpperCase();
+                if (ap === 'PM' && hh < 12) hh += 12;
+                if (ap === 'AM' && hh === 12) hh = 0;
+                if (hh >= 0 && hh < 24 && mm >= 0 && mm < 60) {
+                    const refDate = (referenceDateStr && typeof window.jntParseDate === 'function')
+                        ? window.jntParseDate(referenceDateStr)
+                        : null;
+                    const base = (refDate && !isNaN(refDate.getTime())) ? refDate : new Date();
+                    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate(), hh, mm, 0);
+                    if (isArrival && refDate && d.getTime() < refDate.getTime()) {
+                        d.setDate(d.getDate() + 1);
+                    }
+                    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                }
+            }
+
+            // Format ISO YYYY-MM-DD HH:mm / YYYY/MM/DD HH.mm
+            const isoMatch = s.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})(?:[T,\s]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?\s*(AM|PM)?)?$/i);
+            if (isoMatch) {
+                const y = parseInt(isoMatch[1], 10);
+                const m = parseInt(isoMatch[2], 10);
+                const d = parseInt(isoMatch[3], 10);
+                let hh = isoMatch[4] !== undefined ? parseInt(isoMatch[4], 10) : 0;
+                const mm = isoMatch[5] !== undefined ? parseInt(isoMatch[5], 10) : 0;
+                const ap = (isoMatch[7] || '').toUpperCase();
+                if (ap === 'PM' && hh < 12) hh += 12;
+                if (ap === 'AM' && hh === 12) hh = 0;
+                return `${pad(m)}-${pad(d)}-${y} ${pad(hh)}:${pad(mm)}`;
+            }
+
+            // Format numerik DD/MM/YYYY HH.mm atau MM-DD-YYYY HH:mm — hormati dateOrder sheet!
+            const numMatch = s.match(/^(\d{1,2})([\/\-\.])(\d{1,2})(?:[\/\-\.](\d{2,4}))?(?:[,\sT]+(\d{1,2})([:.])(\d{2})(?:[:.](\d{2}))?\s*(AM|PM)?)?$/i);
+            if (numMatch) {
+                const p1 = parseInt(numMatch[1], 10);
+                const sep = numMatch[2];
+                const p2 = parseInt(numMatch[3], 10);
+                let y = numMatch[4] ? parseInt(numMatch[4], 10) : new Date().getFullYear();
+                if (y < 100) y += 2000;
+                let hh = numMatch[5] !== undefined ? parseInt(numMatch[5], 10) : 0;
+                const timeSep = numMatch[6] || ':';
+                const mm = numMatch[7] !== undefined ? parseInt(numMatch[7], 10) : 0;
+                const ap = (numMatch[9] || '').toUpperCase();
+                if (ap === 'PM' && hh < 12) hh += 12;
+                if (ap === 'AM' && hh === 12) hh = 0;
+
+                let monthNum, dayNum;
+                if (p1 > 12) {
+                    dayNum = p1;
+                    monthNum = p2;
+                } else if (p2 > 12) {
+                    monthNum = p1;
+                    dayNum = p2;
+                } else if (dateOrder === 'DMY' || (sep === '/' && timeSep === '.')) {
+                    // Format Indonesia DD/MM/YYYY (misal 01/11/2026 19.50 -> 1 Nov 2026)
+                    dayNum = p1;
+                    monthNum = p2;
+                } else {
+                    monthNum = p1;
+                    dayNum = p2;
+                }
+                if (monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31 && hh >= 0 && hh < 24 && mm >= 0 && mm < 60) {
+                    return `${pad(monthNum)}-${pad(dayNum)}-${y} ${pad(hh)}:${pad(mm)}`;
+                }
+            }
+
             if (typeof window.jntFormatDateTime === 'function') {
                 return window.jntFormatDateTime(s) || s;
             }
-            return s.replace(/\s*WIB$/i, '').trim();
+            return s;
+        }
+
+        // Deteksi otomatis urutan tanggal sheet Excel (DD/MM/YYYY vs MM/DD/YYYY) dari seluruh sampel baris
+        function detectSheetDateOrder(grid, headerRowIdx, dateCols, fileName = '', sheetName = '') {
+            let dmyScore = 0;
+            let mdyScore = 0;
+            const p1Vals = new Set();
+            const p2Vals = new Set();
+
+            // Cek petunjuk bulan dari nama file / sheet (misal "REPORT SLA NOVEMBER 2026" -> bulan 11)
+            const MONTH_HINTS = {
+                januari: 1, january: 1, jan: 1,
+                februari: 2, february: 2, feb: 2,
+                maret: 3, march: 3, mar: 3,
+                april: 4, apr: 4,
+                mei: 5, may: 5,
+                juni: 6, june: 6, jun: 6,
+                juli: 7, july: 7, jul: 7,
+                agustus: 8, august: 8, agu: 8, aug: 8,
+                september: 9, sep: 9, sept: 9,
+                oktober: 10, october: 10, okt: 10, oct: 10,
+                november: 11, nopember: 11, nov: 11,
+                desember: 12, december: 12, des: 12, dec: 12
+            };
+            let hintMonth = null;
+            const metaText = `${fileName} ${sheetName}`.toLowerCase();
+            for (const [mWord, mNum] of Object.entries(MONTH_HINTS)) {
+                if (new RegExp(`\\b${mWord}\\b`, 'i').test(metaText)) {
+                    hintMonth = mNum;
+                    break;
+                }
+            }
+
+            const validCols = (dateCols || []).filter(c => c !== -1);
+            const limit = Math.min(grid.length, headerRowIdx + 200);
+            for (let r = headerRowIdx + 1; r < limit; r++) {
+                const row = grid[r];
+                if (!row) continue;
+                for (const c of validCols) {
+                    const v = row[c];
+                    if (typeof v !== 'string') continue;
+                    const s = v.trim();
+                    const m = s.match(/^(\d{1,2})([\/\-\.])(\d{1,2})[\/\-\.]\d{2,4}(?:[,\sT]+\d{1,2}([:.])\d{2})?/);
+                    if (!m) continue;
+                    const p1 = parseInt(m[1], 10);
+                    const sep = m[2];
+                    const p2 = parseInt(m[3], 10);
+                    const timeSep = m[4] || '';
+                    if (p1 > 12) return 'DMY';
+                    if (p2 > 12) return 'MDY';
+                    p1Vals.add(p1);
+                    p2Vals.add(p2);
+                    if (sep === '/' && timeSep === '.') dmyScore += 3;
+                    else if (sep === '/') dmyScore += 1;
+                    if (hintMonth !== null) {
+                        if (p2 === hintMonth && p1 !== hintMonth) dmyScore += 5;
+                        if (p1 === hintMonth && p2 !== hintMonth) mdyScore += 5;
+                    }
+                }
+            }
+
+            if (p1Vals.size > p2Vals.size) dmyScore += 6;
+            else if (p2Vals.size > p1Vals.size) mdyScore += 6;
+
+            return mdyScore > dmyScore ? 'MDY' : 'DMY';
+        }
+
+        // Deteksi ketat nama Vendor Resmi 3PL dari nama Sheet Excel (hanya cocok jika tab sheet benar-benar nama vendor)
+        function detectOfficialVendorFromSheetName(sheetName = '') {
+            if (!sheetName) return '';
+            const clean = String(sheetName).replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+            const u = clean.toUpperCase();
+            if (!u) return '';
+            // Abaikan sheet rekap / template / monitoring generik
+            if (/^(SUMMARY|REKAP|DASHBOARD|PIVOT|GRAFIK|CHART|MASTER|TEMPLATE|ALL|SEMUA|DATA|SHEET\s*\d*|CSV\s*DATA|MONITORING|REPORT)$/i.test(u)) {
+                return '';
+            }
+            if (u.includes('ASIA PASIFIK') || /\bAPL\b/.test(u)) return 'PT. ASIA PASIFIK LOGISTIK (APL)';
+            if (u.includes('SERIKAT') || /\bSERYU\b/.test(u)) return 'PT. SERIKAT HANTAR EKSPEDISI (SERYU)';
+            if (u.includes('KENCANA') || /\bKLS\b/.test(u)) return 'PT. KENCANA LOGISTIK SAMUDERA (KLS)';
+            if (u.includes('MEDIA TRANS') || /\bMTI\b/.test(u)) return 'PT. MEDIA TRANS INDO (MTI)';
+            if (u.includes('CHIJUN') || u.includes('CHIUN') || u.includes('SMART FREIGHT')) return 'PT CHIJUN SMART FREIGHT (CHIJUN)';
+            if (u.includes('SOLUSI DUNIA') || /\bSDE\b/.test(u)) return 'PT. SOLUSI DUNIA EXPEDISI (SDE)';
+            if (u.includes('SOLUSI TRANSPORTASI') || /\bPT\.?\s*SOLUSI\b/.test(u) || /\bSOLUSI\b/.test(u)) return 'PT. SOLUSI TRANSPORTASI SEMESTA (SOLUSI)';
+            if (u.includes('JET TRANSPORT') || /\bJTS\b/.test(u)) return 'PT. JET TRANSPORT SERVICES (JTS)';
+            if (u.includes('ANUGERAH') || /\bAB\b/.test(u)) return 'PT ANUGERAH BERSATU (AB)';
+            if (/\bREYA\b/.test(u)) return 'PT. REYA BAHAGIA ABADI (REYA)';
+            if (u.includes('PESONA') || /\bPAL\b/.test(u)) return 'PT. PESONA ABADI LOGISTIK (PAL)';
+            if (u.includes('FASTRANS')) return 'PT. FASTRANS LOGISTIK INDONESIA (FASTRANS)';
+            if (/\bLNP\b/.test(u)) return 'LNP';
+            return '';
         }
 
         // Handle File Dropzone & File Selection
@@ -1024,29 +1238,83 @@
                 const reader = new FileReader();
                 reader.onload = (e) => {
                     try {
+                        const fileName = (file && file.name) ? file.name : '';
                         if (typeof XLSX !== 'undefined') {
                             const data = new Uint8Array(e.target.result);
-                            const workbook = XLSX.read(data, { type: 'array', cellDates: true });
-                            let allRows = [];
+                            // cellDates: false -> baca serial angka murni agar 100% bebas bias zona waktu & bug 1899 LMT SheetJS!
+                            const workbook = XLSX.read(data, { type: 'array', cellDates: false });
+                            const mergedByKode = new Map();
+                            const unkeyedRows = [];
+
+                            const hasAnyVendorSheet = workbook.SheetNames.some(sn => Boolean(detectOfficialVendorFromSheetName(sn)));
 
                             // Loop seluruh sheet pada workbook (Mendukung file Excel multi-vendor / tab sheet per vendor)
                             workbook.SheetNames.forEach(sheetName => {
                                 const worksheet = workbook.Sheets[sheetName];
                                 if (!worksheet) return;
-                                const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+                                const sheetUpper = String(sheetName || '').trim().toUpperCase();
+                                // Jika workbook sudah punya tab per-vendor, lewati tab Rekap/Summary/Dashboard/Pivot agar tidak menimpa vendor & jam sampai
+                                if (hasAnyVendorSheet && !detectOfficialVendorFromSheetName(sheetName) &&
+                                    /^(SUMMARY|REKAP|REKAPITULASI|DASHBOARD|PIVOT|GRAFIK|CHART|MASTER|TEMPLATE|ALL|SEMUA|TOTAL|RESUME|REPORT)$/i.test(sheetUpper)) {
+                                    return;
+                                }
+
+                                const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: true });
                                 if (!jsonData || jsonData.length < 2) return;
 
-                                const sheetRows = mapExcelGridToTripObjects(jsonData, sheetName);
+                                const sheetRows = mapExcelGridToTripObjects(jsonData, sheetName, fileName);
                                 if (sheetRows && sheetRows.length > 0) {
-                                    allRows = allRows.concat(sheetRows);
+                                    sheetRows.forEach(rowObj => {
+                                        const k = String(rowObj.kodeTugas || '').trim();
+                                        if (!k || k.startsWith('TASK-')) {
+                                            unkeyedRows.push(rowObj);
+                                            return;
+                                        }
+                                        const existing = mergedByKode.get(k);
+                                        if (!existing) {
+                                            mergedByKode.set(k, rowObj);
+                                        } else {
+                                            // Prioritaskan baris yang berasal dari tab sheet vendor resmi (ASIA PASIFIK, SERYU, dll)
+                                            if (rowObj._fromVendorSheet && !existing._fromVendorSheet) {
+                                                mergedByKode.set(k, {
+                                                    ...existing,
+                                                    ...rowObj,
+                                                    driver1: (rowObj.driver1 && rowObj.driver1 !== '-') ? rowObj.driver1 : existing.driver1,
+                                                    driverPhone: rowObj.driverPhone || existing.driverPhone,
+                                                    jamSampaiAktual: rowObj.jamSampaiAktual || existing.jamSampaiAktual,
+                                                    slots: Object.keys(rowObj.slots || {}).length > 0 ? rowObj.slots : existing.slots
+                                                });
+                                            } else if (!rowObj._fromVendorSheet && existing._fromVendorSheet) {
+                                                // Lengkapi data yang kosong saja (misal driver / slot 4H) tanpa menimpa vendor atau jam sampai dari tab vendor resmi
+                                                mergedByKode.set(k, {
+                                                    ...existing,
+                                                    driver1: (existing.driver1 && existing.driver1 !== '-') ? existing.driver1 : rowObj.driver1,
+                                                    driverPhone: existing.driverPhone || rowObj.driverPhone,
+                                                    jamSampaiAktual: existing.jamSampaiAktual || rowObj.jamSampaiAktual,
+                                                    slots: Object.keys(existing.slots || {}).length > 0 ? existing.slots : rowObj.slots
+                                                });
+                                            } else {
+                                                // Sama-sama dari vendor sheet atau sama-sama generik -> ambil yang lebih lengkap
+                                                mergedByKode.set(k, {
+                                                    ...existing,
+                                                    ...rowObj,
+                                                    jamSampaiAktual: rowObj.jamSampaiAktual || existing.jamSampaiAktual,
+                                                    driver1: (rowObj.driver1 && rowObj.driver1 !== '-') ? rowObj.driver1 : existing.driver1,
+                                                    driverPhone: rowObj.driverPhone || existing.driverPhone
+                                                });
+                                            }
+                                        }
+                                    });
                                 }
                             });
+
+                            let allRows = Array.from(mergedByKode.values()).concat(unkeyedRows);
 
                             if (allRows.length === 0 && workbook.SheetNames.length > 0) {
                                 // Fallback sheet pertama
                                 const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-                                const jsonData = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
-                                allRows = mapExcelGridToTripObjects(jsonData, workbook.SheetNames[0]);
+                                const jsonData = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '', raw: true });
+                                allRows = mapExcelGridToTripObjects(jsonData, workbook.SheetNames[0], fileName);
                             }
 
                             resolve(allRows);
@@ -1054,7 +1322,7 @@
                             // Fallback CSV text
                             const text = new TextDecoder('utf-8').decode(e.target.result);
                             const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0).map(l => l.split(',').map(c => c.trim().replace(/^"|"$/g, '')));
-                            resolve(mapExcelGridToTripObjects(lines, 'CSV_Data'));
+                            resolve(mapExcelGridToTripObjects(lines, 'CSV_Data', fileName));
                         }
                     } catch (err) {
                         reject(err);
@@ -1084,12 +1352,22 @@
             }
             const s = String(raw).trim();
             if (!s || /^#(N\/A|VALUE!|REF!|DIV\/0!|NAME\?)$/i.test(s)) return null;
+
+            // Format durasi jam:menit di Excel dengan titik dua (misal "5:30", "12:30", "40:00", "22:00")
+            const colonDurMatch = s.match(/^(\d{1,3}):(\d{2})(?::\d{2})?$/);
+            if (colonDurMatch) {
+                const h = parseInt(colonDurMatch[1], 10);
+                const m = parseInt(colonDurMatch[2], 10);
+                if (m === 0) return String(h);
+                return String(parseFloat((h + (m / 60)).toFixed(2)));
+            }
+
             if (/^\d+(\.\d+)?$/.test(s)) return s;
 
             const numMatch = s.match(/^(\d+(?:\.\d+)?)\s*(?:jam|h|hours?)?$/i);
             if (numMatch) return numMatch[1];
 
-            // Format durasi jam:menit di Excel (termasuk >= 24 jam seperti "40:00", "22:00", "71:00")
+            // Format durasi jam.menit di Excel (misal "5.30" jika tidak tertangkap di atas)
             const durMatch = s.match(/^(\d{1,3})[:.](\d{2})(?:[:.]\d{2})?$/);
             if (durMatch) {
                 const h = parseInt(durMatch[1], 10);
@@ -1168,7 +1446,7 @@
             return `${mStr}-${dStr}-${yStr} ${timeStr}`;
         }
 
-        // Deteksi Cerdas Kolom Vendor (Prioritas Vendor 3PL, Anti tertukar dengan Perusahaan J&T)
+        // Deteksi Cerdas Kolom Vendor (Prioritas Vendor 3PL, Anti tertukar dengan Perusahaan J&T / Nama Rute / Alasan)
         function findBestVendorCol(headers, grid, headerRowIdx) {
             if (!headers || headers.length === 0) return -1;
 
@@ -1185,10 +1463,12 @@
 
             let bestCol = -1;
             let highestScore = -9999;
-            const knownVendorKeywords = [
-                'SERYU', 'SERIKAT', 'APL', 'ASIA PASIFIK', 'KLS', 'KENCANA',
-                'MTI', 'MEDIA TRANS', 'CHIJUN', 'SDE', 'SOLUSI DUNIA', 'SOLUSI TRANSPORTASI',
-                'JTS', 'JET TRANSPORT', 'ANUGERAH', 'REYA', 'PAL', 'PESONA', 'LNP', 'FASTRANS'
+            // Word-boundary regex agar 'PALEMBANG' tidak pernah dianggap vendor 'PAL' dan 'ABADI' tidak dianggap 'AB'!
+            const knownVendorPatterns = [
+                /\bSERYU\b/, /\bSERIKAT\b/, /\bAPL\b/, /\bASIA\s+PASIFIK\b/, /\bKLS\b/, /\bKENCANA\b/,
+                /\bMTI\b/, /\bMEDIA\s+TRANS\b/, /\bCHIJUN\b/, /\bCHIUN\b/, /\bSDE\b/, /\bSOLUSI\s+DUNIA\b/,
+                /\bSOLUSI\s+TRANSPORTASI\b/, /\bPT\.?\s*SOLUSI\b/, /\bJTS\b/, /\bJET\s+TRANSPORT\b/,
+                /\bANUGERAH\b/, /\bREYA\b/, /\bPAL\b/, /\bPESONA\b/, /\bLNP\b/, /\bFASTRANS\b/
             ];
 
             for (let c = 0; c < headers.length; c++) {
@@ -1209,18 +1489,29 @@
                     score -= 1500;
                 }
 
-                if (h.includes('kode') || h.includes('task') || h.includes('plat') || h.includes('nopol') || h.includes('driver') || h.includes('sopir') || h.includes('supir') || h.includes('rute') || h.includes('trip') || h.includes('tlc') || h.includes('jam') || h.includes('waktu') || h.includes('tgl') || h.includes('target') || h.includes('sla') || h.includes('status') || h.includes('awb') || h.includes('no')) {
-                    score -= 2500;
+                // Diskualifikasi seluruh kolom non-vendor (termasuk rute, alasan, keterangan, input by, layanan, balikan, dll)
+                if (h.includes('kode') || h.includes('task') || h.includes('plat') || h.includes('nopol') ||
+                    h.includes('driver') || h.includes('sopir') || h.includes('supir') ||
+                    h.includes('rute') || h.includes('trip') || h.includes('tlc') || h.includes('tujuan') ||
+                    h.includes('jam') || h.includes('waktu') || h.includes('tgl') || h.includes('tanggal') ||
+                    h.includes('target') || h.includes('sla') || h.includes('status') || h.includes('awb') ||
+                    h.includes('alasan') || h.includes('keterangan') || h.includes('layanan') ||
+                    h.includes('input') || h.includes('operator') || h.includes('sisa') ||
+                    h.includes('telat') || h.includes('total') || h.includes('balikan') ||
+                    h.includes('lokasi') || h.includes('catatan') || h === 'no' || h === 'no.') {
+                    score -= 3000;
                 }
 
-                if (grid && grid.length > headerRowIdx + 1) {
+                if (score >= 0 && grid && grid.length > headerRowIdx + 1) {
                     let vendorMatchCount = 0;
+                    let nonEmptyCount = 0;
                     let jntCount = 0;
                     const sampleRows = Math.min(grid.length, headerRowIdx + 31);
                     for (let r = headerRowIdx + 1; r < sampleRows; r++) {
                         const cellVal = String(grid[r]?.[c] || '').trim().toUpperCase();
                         if (cellVal) {
-                            if (knownVendorKeywords.some(kw => cellVal.includes(kw))) {
+                            nonEmptyCount++;
+                            if (knownVendorPatterns.some(rx => rx.test(cellVal))) {
                                 vendorMatchCount++;
                             }
                             if (cellVal.includes('JNT') || cellVal.includes('J&T') || cellVal.includes('GLOBAL JET')) {
@@ -1228,7 +1519,10 @@
                             }
                         }
                     }
-                    if (vendorMatchCount > 0) score += (vendorMatchCount * 300);
+                    // Hanya tambah skor jika mayoritas sampel benar-benar nama vendor (>= 50% baris terisi)
+                    if (vendorMatchCount > 0 && (score > 0 || (nonEmptyCount >= 2 && (vendorMatchCount / nonEmptyCount) >= 0.5))) {
+                        score += (vendorMatchCount * 300);
+                    }
                     if (jntCount > 0) score -= (jntCount * 250);
                 }
 
@@ -1242,38 +1536,66 @@
         }
 
         // Fuzzy Header & Column Mapper (Vendor Resmi, Driver & Kontak Parsing)
-        function mapExcelGridToTripObjects(grid, sheetName = '') {
+        function mapExcelGridToTripObjects(grid, sheetName = '', fileName = '') {
             if (!grid || grid.length < 2) return [];
 
-            // Deteksi vendor default dari nama Sheet jika sheet bernama vendor (misal: "SERYU", "APL", "KLS", dll)
-            let sheetVendor = '';
-            if (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.normalizeVendorName && sheetName) {
-                const cleanSheet = sheetName.replace(/[-_]/g, ' ').trim();
-                const norm = JNTFirebaseService.normalizeVendorName(cleanSheet);
-                if (norm && !norm.includes('J&T') && !norm.includes('JNT')) {
-                    sheetVendor = norm;
-                }
-            }
+            // Deteksi ketat vendor dari nama Sheet (HANYA jika tab sheet benar-benar bernama vendor resmi seperti ASIA PASIFIK, SERYU, PT SOLUSI, dll)
+            const sheetVendor = detectOfficialVendorFromSheetName(sheetName);
 
-            // Cari baris header (baris yang mengandung 'kode' atau 'tugas' atau 'plat' atau 'rute')
+            // Cari baris header (baris yang mengandung 'kode'/'tugas' DAN 'plat'/'rute'/'trip'/'jam')
             let headerRowIdx = -1;
-            for (let r = 0; r < Math.min(10, grid.length); r++) {
-                const rowStr = grid[r].map(c => String(c || '').toLowerCase()).join(' ');
+            for (let r = 0; r < Math.min(15, grid.length); r++) {
+                const rowStr = (grid[r] || []).map(c => String(c || '').toLowerCase()).join(' ');
                 if ((rowStr.includes('kode') || rowStr.includes('task') || rowStr.includes('tugas') || rowStr.includes('surat')) &&
-                    (rowStr.includes('plat') || rowStr.includes('nopol') || rowStr.includes('rute') || rowStr.includes('trip') || rowStr.includes('tlc'))) {
+                    (rowStr.includes('plat') || rowStr.includes('nopol') || rowStr.includes('rute') || rowStr.includes('trip') || rowStr.includes('tlc') || rowStr.includes('berangkat'))) {
                     headerRowIdx = r;
                     break;
                 }
             }
-            if (headerRowIdx === -1) headerRowIdx = 0;
+            // Jika sheet tidak memiliki baris header data trip sama sekali (misal sheet grafik/pivot kosong), skip!
+            if (headerRowIdx === -1) {
+                const firstRowStr = (grid[0] || []).map(c => String(c || '').toLowerCase()).join(' ');
+                if (!firstRowStr.includes('kode') && !firstRowStr.includes('plat') && !firstRowStr.includes('trip') && !firstRowStr.includes('rute')) {
+                    return [];
+                }
+                headerRowIdx = 0;
+            }
 
-            // Normalisasi Header (Menggabungkan header bertingkat / multi-line & membersihkan spasi)
+            // Cek apakah baris tepat di bawah headerRowIdx adalah SUB-HEADER atau sudah BARIS DATA!
+            // (Mencegah Data Baris 1 seperti "BANDUNG", "DBGX...", "01/11/2026" ikut digabung ke nama header!)
+            let hasSubHeaderRow = false;
+            if (headerRowIdx + 1 < grid.length && grid[headerRowIdx + 1]) {
+                const nextRow = grid[headerRowIdx + 1];
+                let looksLikeDataRow = false;
+                for (let c = 0; c < nextRow.length; c++) {
+                    const v = nextRow[c];
+                    if (typeof v === 'number' && v > 30000 && v < 80000) {
+                        looksLikeDataRow = true; // Excel date serial -> pasti baris data!
+                        break;
+                    }
+                    const s = String(v || '').trim();
+                    if (!s) continue;
+                    // Kode tugas (DBGX..., JBGX..., DKGX...), Plat nomor (B 9771 UXQ), atau tanggal DD/MM/YYYY
+                    if (/^[A-Z]{2,5}\d{8,}/i.test(s) ||
+                        /^[A-Z]{1,2}\s*\d{3,4}\s*[A-Z]{1,3}$/i.test(s) ||
+                        /^\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}/.test(s)) {
+                        looksLikeDataRow = true;
+                        break;
+                    }
+                }
+                if (!looksLikeDataRow) {
+                    const nextNonEmpty = nextRow.filter(v => String(v || '').trim() !== '').length;
+                    const slotLikeCount = nextRow.filter(v => /^(?:0?0|0?4|0?8|12|16|20)[:.]00$/i.test(String(v || '').trim())).length;
+                    if (slotLikeCount >= 3 || (nextNonEmpty >= 2 && nextRow.some(v => /jam|waktu|hari|slot|driver|rute|kode/i.test(String(v || ''))))) {
+                        hasSubHeaderRow = true;
+                    }
+                }
+            }
+
+            // Normalisasi Header (Hanya gabungkan baris atas jika tidak berisi angka/data, dan sub-header HANYA jika benar-benar sub-header)
             const headers = (grid[headerRowIdx] || []).map((h, c) => {
                 let combined = String(h || '');
-                if (headerRowIdx > 0 && grid[headerRowIdx - 1] && grid[headerRowIdx - 1][c]) {
-                    combined += ' ' + String(grid[headerRowIdx - 1][c]);
-                }
-                if (headerRowIdx + 1 < grid.length && grid[headerRowIdx + 1] && grid[headerRowIdx + 1][c]) {
+                if (hasSubHeaderRow && grid[headerRowIdx + 1] && grid[headerRowIdx + 1][c]) {
                     const nextCell = String(grid[headerRowIdx + 1][c]).trim();
                     if (nextCell && !/^\d+$/.test(nextCell)) {
                         combined += ' ' + nextCell;
@@ -1282,15 +1604,32 @@
                 return combined.replace(/[\r\n\t\u00a0]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
             });
 
-            const findCol = (keywords) => {
-                return headers.findIndex(h => keywords.some(k => h.includes(k)));
+            // Priority-ordered column finder: cari berdasarkan urutan prioritas keyword (exact match dulu, baru substring), bukan kolom paling kiri!
+            const findCol = (keywords, excludeFn = null) => {
+                for (const k of keywords) {
+                    const exactIdx = headers.findIndex((h, idx) => h === k && (!excludeFn || !excludeFn(h, idx)));
+                    if (exactIdx !== -1) return exactIdx;
+                }
+                for (const k of keywords) {
+                    const subIdx = headers.findIndex((h, idx) => h.includes(k) && (!excludeFn || !excludeFn(h, idx)));
+                    if (subIdx !== -1) return subIdx;
+                }
+                return -1;
             };
 
-            const colKode = findCol(['kode tugas', 'kode_tugas', 'task id', 'task_id', 'no tugas', 'surat jalan', 'no sj', 'kode trip', 'kode', 'task']);
-            const colPlat = findCol(['plat nomor', 'plat_nomor', 'nopol', 'no pol', 'nomor polisi', 'plat', 'kendaraan', 'armada']);
-            const colTrip = findCol(['trip', 'nama rute', 'rute', 'tujuan', 'route', 'destination']);
-            const colTlc = findCol(['tlc tujuan', 'tlc', 'tujuan tlc', 'dest tlc']);
+            const isBalikanHeader = (h) => h.includes('balikan') || h.includes('return') || h.includes('kembali');
+
+            const colKode = findCol(
+                ['kode tugas', 'kode_tugas', 'task id', 'task_id', 'no tugas', 'surat jalan', 'no sj', 'kode trip', 'kode', 'task'],
+                (h) => isBalikanHeader(h) || h.includes('asal')
+            );
+            const colPlat = findCol(['plat nomor', 'plat_nomor', 'platnomor', 'nopol', 'no pol', 'nomor polisi', 'plat', 'kendaraan', 'armada']);
+            const colNamaRute = findCol(['nama rute', 'nama_rute', '线路名称', 'rute', 'route', 'tujuan', 'destination'], (h) => isBalikanHeader(h));
+            const colTrip = findCol(['trip', 'tlc / rute', 'tlc/rute', 'tlc tujuan', 'tlc', 'nama rute', 'rute'], (h) => isBalikanHeader(h));
+            const colTlc = findCol(['tlc tujuan', 'tlc / rute', 'tlc/rute', 'tlc', 'dest tlc'], (h) => isBalikanHeader(h));
             const colVendor = findBestVendorCol(headers, grid, headerRowIdx);
+            const colInputBy = findCol(['input by', 'input_by', 'diinput oleh', 'operator input', 'operator']);
+            const colAlasan = findCol(['alasan', 'kendala', 'reason', 'remark', 'catatan kendala'], (h) => isBalikanHeader(h));
 
             // Kolom Driver 1 & Kontak
             const colDriver = findCol(['driver 1', 'driver1', 'driver utama', 'driver', 'nama driver', 'pengemudi', 'supir', 'sopir']);
@@ -1300,23 +1639,37 @@
             const colDriver2 = findCol(['driver 2', 'driver2', 'nama driver 2', 'driver cadangan', 'cadangan', 'supir 2', 'sopir 2', 'co-driver', 'co driver']);
             const colDriver2Phone = findCol(['no hp driver 2', 'no wa driver 2', 'no hp driver2', 'no wa driver2', 'hp driver 2', 'wa driver 2', 'telepon driver 2', 'no hp cadangan']);
 
-            const colJamBerangkat = findCol(['jam berangkat', 'waktu berangkat', 'keberangkatan', 'jam keluar', 'tgl berangkat', 'departure', 'outbound', 'out jkt']);
-            const colTargetSLA = findCol(['target sla', 'sla outbound', 'target', 'lead time', 'standar waktu', 'target jam']);
+            const colJamBerangkat = findCol(
+                ['jam berangkat', 'waktu berangkat', 'keberangkatan', '实际发车时间', 'jam keluar', 'tgl berangkat', 'departure', 'outbound', 'out jkt'],
+                (h) => isBalikanHeader(h) || h.includes('target') || h.includes('sampai')
+            );
+            const colTargetSLA = findCol(
+                ['target sla(h)', 'target sla (h)', 'target sla', 'sla outbound', 'lead time', 'standar waktu', 'target jam'],
+                (h) => h.includes('sampai') || h.includes('tiba') || isBalikanHeader(h)
+            );
+            const isNotActualArrivalHeader = (h) => (
+                h.includes('target') || h.includes('sla') || h.includes('berangkat') ||
+                h.includes('sisa') || h.includes('telat') || h.includes('total') ||
+                h.includes('estimasi') || h.includes('eta') || isBalikanHeader(h)
+            );
             let colJamSampai = findCol([
-                'jam aktual sampai', 'waktu aktual sampai', 'jam sampai aktual', 'waktu sampai aktual',
+                'jam aktual sampai', 'jam sampai aktual', 'waktu aktual sampai', 'waktu sampai aktual',
+                'actual arrival', 'sampai aktual', 'aktual sampai',
                 'jam sampai', 'waktu sampai', 'jam tiba', 'waktu tiba',
                 'tgl sampai', 'tanggal sampai', 'tgl tiba', 'tanggal tiba',
                 'jam kedatangan', 'waktu kedatangan', 'tgl kedatangan', 'tanggal kedatangan', 'kedatangan',
-                'sampai aktual', 'aktual sampai', 'arrival time', 'actual arrival', 'arrival',
-                'inbound time', 'inbound', 'jam in', 'waktu in', 'gateway in', 'sampai', 'tiba'
-            ]);
+                'arrival time', 'arrival', 'inbound time', 'inbound', 'jam in', 'waktu in', 'gateway in', 'sampai', 'tiba'
+            ], isNotActualArrivalHeader);
             if (colJamSampai === -1) {
                 colJamSampai = headers.findIndex(h => {
                     const lower = h.toLowerCase();
                     return (lower.includes('sampai') || lower.includes('tiba') || lower.includes('arrival') || lower.includes('inbound') || lower.includes('kedatangan')) &&
-                        !lower.includes('target') && !lower.includes('sla') && !lower.includes('berangkat');
+                        !isNotActualArrivalHeader(lower);
                 });
             }
+
+            // Deteksi otomatis urutan tanggal (DD/MM/YYYY vs MM/DD/YYYY) dari sheet ini
+            const sheetDateOrder = detectSheetDateOrder(grid, headerRowIdx, [colJamBerangkat, colJamSampai], fileName, sheetName);
 
             // Deteksi Kolom Total AWB / Koli / Resi / Muatan
             let colTotalAwb = findCol([
@@ -1452,8 +1805,9 @@
 
             const results = [];
             const activeUser = sessionStorage.getItem('jnt_active_username') || 'Operator';
+            const dataStartRowIdx = headerRowIdx + (hasSubHeaderRow ? 2 : 1);
 
-            for (let r = headerRowIdx + 1; r < grid.length; r++) {
+            for (let r = dataStartRowIdx; r < grid.length; r++) {
                 const row = grid[r];
                 if (!row || row.length === 0) continue;
 
@@ -1461,48 +1815,60 @@
                 const plat = colPlat !== -1 ? String(row[colPlat] || '').trim() : '';
                 if (!kode && !plat) continue; // Skip baris kosong
 
+                // Lewati baris total / rekap / header berulang di dalam sheet
+                const kodeUpper = kode.toUpperCase();
+                if (/^(KODE\s*TUGAS|TASK\s*ID|TOTAL|GRAND\s*TOTAL|SUBTOTAL|JUMLAH|NO\.?)$/i.test(kodeUpper)) continue;
+                const platUpper = plat.toUpperCase();
+                if (!kode && /^(PLAT\s*NOMOR|NOPOL|TOTAL|JUMLAH)$/i.test(platUpper)) continue;
+
                 const rawJam = colJamBerangkat !== -1 ? row[colJamBerangkat] : '';
-                let jamBerangkat = normalizeExcelDepartureTime(rawJam);
+                let jamBerangkat = normalizeExcelDepartureTime(rawJam, { dateOrder: sheetDateOrder, isArrival: false });
                 if (!jamBerangkat && kode && typeof JNTFirebaseService !== 'undefined') {
                     const existingInc = (JNTFirebaseService.getLocalStore('incoming') || []).find(x => (x.kodeTugas || x.id) === kode);
                     const existingSla = (JNTFirebaseService.getLocalStore('sla_outbound') || []).find(x => (x.kodeTugas || x.id) === kode);
                     jamBerangkat = (existingSla && existingSla.jamBerangkat) || (existingInc && existingInc.jamBerangkat) || '';
                 }
 
-                const trip = colTrip !== -1 ? String(row[colTrip] || '').trim() : (colTlc !== -1 ? String(row[colTlc] || '').trim() : 'JKT - SUB');
-                const tlc = colTlc !== -1 ? String(row[colTlc] || '').trim() : trip.substring(0, 3).toUpperCase();
+                // Pisahkan Nama Rute (misal "BANDUNG") dan Trip/TLC (misal "BDO CDD") agar jenis armada CDD/FUSO tidak pernah hilang
+                // KONTAINER otomatis dinormalisasi menjadi FUSO (misal TKG KONTAINER -> TKG FUSO)
+                const normFleet = (v) => String(v || '').replace(/\b(KONTAINER|CONTAINER)\b/gi, 'FUSO').replace(/\s+/g, ' ').trim();
+                const rawNamaRute = colNamaRute !== -1 ? String(row[colNamaRute] || '').trim() : '';
+                const rawTripVal = colTrip !== -1 ? normFleet(row[colTrip]) : '';
+                const rawTlcVal = colTlc !== -1 ? normFleet(row[colTlc]) : '';
+                const trip = rawTripVal || rawNamaRute || rawTlcVal || 'JKT - SUB';
+                const namaRute = rawNamaRute || rawTripVal || rawTlcVal || '';
+                const tlc = rawTlcVal || (/\b(CDD|FUSO)\b/i.test(rawTripVal) ? rawTripVal : trip.substring(0, 3).toUpperCase());
 
-                // Ekstraksi Vendor Resmi J&T (APL, SERYU, KLS, MTI, dll) - JANGAN PERNAH J&T Express
+                // ── EKSTRAKSI VENDOR KETAT (ANTI TERTUKAR SERYU/APL/PAL) ──
+                // Prioritas 1: Kolom Vendor eksplisit pada sheet (jika ada & valid)
+                // Prioritas 2: Nama Tab Sheet resmi (misal sheet "ASIA PASIFIK" -> APL, "SERYU" -> SERYU, "PT SOLUSI" -> SOLUSI)
+                // Prioritas 3: Lookup plat nomor (HANYA jika tidak ada kolom vendor DAN nama sheet bukan vendor resmi)
+                // DILARANG melakukan scan substring ke seluruh sel baris (yang sebelumnya membuat "PALEMBANG" terbaca vendor "PAL"!)
                 let rawVendor = colVendor !== -1 ? String(row[colVendor] || '').trim() : '';
+                const isExplicitVendorInvalid = !rawVendor || rawVendor === '-' || /^(jnt|j&t|global jet|pt\.?\s*global jet|internal|null|undefined)$/i.test(rawVendor);
 
-                // Jika rawVendor kosong atau berisi teks J&T/Global Jet, scan seluruh sel di baris ini untuk mencari nama vendor 3PL yang ada di Excel
-                const isJntOrEmpty = !rawVendor || rawVendor === '-' || /^(jnt|j&t|global jet|pt global jet|internal)/i.test(rawVendor);
-                if (isJntOrEmpty) {
-                    const knownVendors = ['SERYU', 'SERIKAT', 'APL', 'ASIA PASIFIK', 'KLS', 'KENCANA', 'MTI', 'MEDIA TRANS', 'CHIJUN', 'SDE', 'SOLUSI DUNIA', 'SOLUSI TRANSPORTASI', 'JTS', 'JET TRANSPORT', 'ANUGERAH', 'REYA', 'PAL', 'PESONA', 'LNP'];
-                    for (let c = 0; c < row.length; c++) {
-                        if (c === colKode || c === colPlat) continue;
-                        const cell = String(row[c] || '').trim();
-                        const cellUpper = cell.toUpperCase();
-                        if (cell && knownVendors.some(kv => cellUpper.includes(kv))) {
-                            rawVendor = cell;
-                            break;
-                        }
+                if (isExplicitVendorInvalid) {
+                    if (sheetVendor) {
+                        rawVendor = sheetVendor;
+                    } else {
+                        rawVendor = '';
                     }
                 }
 
-                if (!rawVendor || rawVendor === '-' || /^(jnt|j&t|global jet)/i.test(rawVendor)) {
-                    if (sheetVendor) rawVendor = sheetVendor;
-                }
-
-                let vendor = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.normalizeVendorName)
-                    ? JNTFirebaseService.normalizeVendorName(rawVendor, plat)
-                    : (rawVendor || 'PT. SERIKAT HANTAR EKSPEDISI (SERYU)');
-
-                if (!vendor || vendor === 'J&T Express' || vendor === 'J&T') {
+                let vendor = '';
+                if (rawVendor) {
+                    vendor = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.normalizeVendorName)
+                        ? JNTFirebaseService.normalizeVendorName(rawVendor, sheetVendor ? '' : plat)
+                        : rawVendor;
+                } else {
                     const fleetV = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.getFleetVendorByPlat)
                         ? JNTFirebaseService.getFleetVendorByPlat(plat)
                         : '';
                     vendor = fleetV || 'PT. SERIKAT HANTAR EKSPEDISI (SERYU)';
+                }
+
+                if (!vendor || vendor === 'J&T Express' || vendor === 'J&T') {
+                    vendor = sheetVendor || 'PT. SERIKAT HANTAR EKSPEDISI (SERYU)';
                 }
 
                 // Ekstraksi Pintar Driver 1 & Nomor Telepon
@@ -1520,11 +1886,21 @@
                     : (rawDriver2 ? { driver1: rawDriver2, driverPhone: explicitPhone2 } : { driver1: '', driverPhone: '' });
 
                 const targetSLA = colTargetSLA !== -1 ? parseTargetSLAValue(row[colTargetSLA]) : null;
-                let jamSampai = colJamSampai !== -1 ? normalizeExcelDepartureTime(row[colJamSampai]) : '';
+                let jamSampai = colJamSampai !== -1
+                    ? normalizeExcelDepartureTime(row[colJamSampai], {
+                        dateOrder: sheetDateOrder,
+                        referenceDateStr: jamBerangkat,
+                        isArrival: true
+                    })
+                    : '';
                 if (jamSampai && /^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(jamSampai.trim())) {
                     jamSampai = '';
                 }
                 const totalAwb = colTotalAwb !== -1 ? parseExcelTotalAwb(row[colTotalAwb]) : null;
+                const rowInputBy = (colInputBy !== -1 && String(row[colInputBy] || '').trim())
+                    ? String(row[colInputBy]).trim()
+                    : activeUser;
+                const rowAlasan = colAlasan !== -1 ? String(row[colAlasan] || '').trim() : '';
 
                 // Ekstrak slot-slot per 4 jam dari kolom Excel jika ada
                 const rowSlots = {};
@@ -1538,9 +1914,10 @@
                             const timeMatch = cellStr.match(/\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/);
                             const timeFound = timeMatch ? `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}` : '';
                             const cleanLoc = cellStr.replace(/\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/g, '').trim() || cellStr;
-                            const uLoc = cleanLoc.toUpperCase();
+                            const uLoc = cleanLoc.toUpperCase().trim();
                             const isOut = uLoc.startsWith('OUT') || uLoc.includes('OUT JKT') || uLoc.includes('OUT JAKARTA') || uLoc.includes('BERANGKAT');
-                            const isSampai = !isOut && (uLoc.startsWith('IN') || uLoc.includes('GATEWAY IN') || uLoc.includes('GW IN') || uLoc.includes('SAMPAI') || uLoc.includes('TIBA') || uLoc.includes('ARRIVE'));
+                            // Word-boundary IN agar kota seperti INDRAMAYU / INDOMARET / INDRALAYA tidak dianggap sudah sampai!
+                            const isSampai = !isOut && (/^IN(?:\s|$|[-:(])/.test(uLoc) || uLoc.includes('GATEWAY IN') || uLoc.includes('GW IN') || uLoc.includes('SAMPAI') || uLoc.includes('TIBA') || uLoc.includes('ARRIVE'));
 
                             const slotTime = computeSlotTimestamp(jamBerangkat, sc.slotKey, timeFound);
 
@@ -1556,7 +1933,7 @@
                             if (isOut && !jamBerangkat) {
                                 jamBerangkat = slotTime;
                             }
-                            // Auto-set kedatangan jika ada di slot
+                            // Auto-set kedatangan HANYA jika kolom JAM AKTUAL SAMPAI kosong
                             if (isSampai && !jamSampai) {
                                 jamSampai = slotTime;
                             }
@@ -1574,6 +1951,7 @@
                     kodeTugas: kode || `TASK-${Date.now()}-${r}`,
                     platNomor: plat || '-',
                     trip: trip,
+                    namaRute: namaRute,
                     tlc: tlc,
                     vendor: vendor,
                     driver1: d1Parsed.driver1 || '-',
@@ -1584,10 +1962,12 @@
                     targetSLA: targetSLA,
                     totalAwb: totalAwb,
                     jamSampaiAktual: jamSampai,
+                    alasan: rowAlasan,
                     slots: rowSlots,
                     slotCount: filledSlotCount,
                     sheetSource: sheetName || 'Sheet1',
-                    inputBy: activeUser,
+                    _fromVendorSheet: Boolean(sheetVendor),
+                    inputBy: rowInputBy,
                     _rawRow: row
                 });
             }
@@ -1722,7 +2102,7 @@
                             🟢 ${window.jntFormatDateTime ? window.jntFormatDateTime(r.jamBerangkat) : r.jamBerangkat}
                         </span>
                     </td>
-                    <td><strong>${r.targetSLA} Jam</strong></td>
+                    <td><strong>${r.targetSLA ? r.targetSLA + ' Jam' : '-'}</strong></td>
                     <td><strong style="color: #38BDF8;">${r.totalAwb ? Number(r.totalAwb).toLocaleString('id-ID') : '-'}</strong></td>
                     <td>${r.jamSampaiAktual ? '<span class="excel-preview-sampai-val">' + (window.jntFormatDateTime ? window.jntFormatDateTime(r.jamSampaiAktual) : r.jamSampaiAktual) + '</span>' : '<span style="color:#94A3B8;">Belum Sampai</span>'}</td>
                     <td style="text-align: center;">
@@ -1738,10 +2118,80 @@
             }
         }
 
-        // Commit Data ke Cloud Firestore secara Atomik (WriteBatch + Server ACK Confirmation)
+        // Mirror progres Background Excel Import Job ke UI progress bar di report.html (termasuk jika user kembali ke menu ini!)
+        let _activeExcelJobId = null;
+
+        function syncReportUploadProgressUI(jobs) {
+            if (!Array.isArray(jobs)) return;
+            const excelJob = (_activeExcelJobId && jobs.find(j => j.id === _activeExcelJobId))
+                || jobs.find(j => j.type === 'EXCEL_IMPORT' && j.status === 'running')
+                || null;
+
+            const btn = document.getElementById('btn-commit-excel-data');
+            const progressWrap = document.getElementById('upload-progress-bar-wrap');
+            const progressBar = document.getElementById('upload-progress-bar');
+            const progressText = document.getElementById('upload-progress-text');
+            const progressPct = document.getElementById('upload-progress-pct');
+
+            if (!excelJob) return;
+            _activeExcelJobId = excelJob.id;
+
+            const pct = excelJob.total > 0 ? Math.min(100, Math.round((excelJob.processed / excelJob.total) * 100)) : 0;
+            if (progressWrap) progressWrap.classList.remove('hidden');
+            if (progressBar) progressBar.style.width = `${excelJob.status === 'completed' ? 100 : pct}%`;
+            if (progressPct) progressPct.textContent = `${excelJob.status === 'completed' ? 100 : pct}%`;
+
+            if (excelJob.status === 'running') {
+                if (btn) {
+                    btn.disabled = true;
+                    btn.textContent = `⏳ Mengirim di Latar Belakang (${pct}%)...`;
+                }
+                if (progressText) {
+                    progressText.textContent = `Terkonfirmasi Firestore: ${excelJob.successCount} sukses${excelJob.errorCount > 0 ? ', ' + excelJob.errorCount + ' gagal' : ''} (${excelJob.processed}/${excelJob.total}) • Aman pindah menu, proses tetap berlanjut sampai 100%!`;
+                }
+            } else {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = '🚀 Sinkronkan Ke SLA & Monitoring';
+                }
+                if (progressText) {
+                    if (excelJob.status === 'completed') {
+                        progressText.textContent = `✅ Selesai 100%: Seluruh ${excelJob.successCount} data perjalanan terkonfirmasi di Cloud Firestore.`;
+                    } else if (excelJob.status === 'completed_with_errors') {
+                        progressText.textContent = `⚠️ Selesai Sebagian: ${excelJob.successCount} berhasil, ${excelJob.errorCount} gagal. Gunakan tombol "Ulangi Gagal" di panel kanan bawah.`;
+                    } else if (excelJob.status === 'cancelled') {
+                        progressText.textContent = `⏹️ Dihentikan pada ${excelJob.processed}/${excelJob.total} data (${excelJob.successCount} tersimpan).`;
+                    } else {
+                        progressText.textContent = `❌ Gagal: ${excelJob.lastError || 'Koneksi terputus atau kuota penuh.'}`;
+                    }
+                }
+                if (excelJob.status === 'completed') {
+                    _activeExcelJobId = null;
+                    setTimeout(() => {
+                        if (typeof resetExcelUpload === 'function') resetExcelUpload();
+                    }, 1500);
+                }
+            }
+        }
+
+        window.addEventListener('jnt_bg_jobs_updated', (ev) => {
+            syncReportUploadProgressUI(ev?.detail?.jobs || []);
+        });
+
+        document.addEventListener('DOMContentLoaded', () => {
+            if (window.JNTBackgroundJobs && typeof window.JNTBackgroundJobs.getJobSummaries === 'function') {
+                window.JNTBackgroundJobs.getJobSummaries().then(syncReportUploadProgressUI).catch(() => { });
+            }
+        });
+
+        // Commit Data ke Cloud Firestore secara Atomik & Persisten Lintas Menu (Background Job Queue)
         document.getElementById('btn-commit-excel-data')?.addEventListener('click', async () => {
             if (!_parsedExcelRows || _parsedExcelRows.length === 0) {
                 alert('Tidak ada data Excel yang siap disinkronkan.');
+                return;
+            }
+            if (!navigator.onLine) {
+                alert('⚠️ Tidak ada koneksi internet. Hubungkan internet terlebih dahulu untuk mengupload Excel.');
                 return;
             }
 
@@ -1751,115 +2201,40 @@
             const progressText = document.getElementById('upload-progress-text');
             const progressPct = document.getElementById('upload-progress-pct');
             const upsertMode = document.getElementById('chk-upsert-mode')?.checked ?? true;
+            const fileName = document.getElementById('upload-file-name')?.textContent?.trim() || 'File Excel';
 
             btn.disabled = true;
-            btn.textContent = '⏳ Mengirim Batch ke Cloud Firestore...';
+            btn.textContent = '⏳ Memulai Proses Latar Belakang...';
             if (progressWrap) progressWrap.classList.remove('hidden');
-
-            let successCount = 0;
-            let errorCount = 0;
-            let errorDetails = [];
-            const total = _parsedExcelRows.length;
+            if (progressBar) progressBar.style.width = '2%';
+            if (progressPct) progressPct.textContent = '0%';
+            if (progressText) {
+                progressText.textContent = `Menyiapkan ${_parsedExcelRows.length} data untuk diproses di latar belakang...`;
+            }
 
             try {
-                if (typeof JNTFirebaseService.importTripsBatchFromExcel === 'function') {
-                    const batchResult = await JNTFirebaseService.importTripsBatchFromExcel(
-                        _parsedExcelRows,
-                        { upsert: upsertMode },
-                        ({ processed, total: tot, successCount: ok, errorCount: err }) => {
-                            const pct = Math.round((processed / tot) * 100);
-                            if (progressBar) progressBar.style.width = `${pct}%`;
-                            if (progressPct) progressPct.textContent = `${pct}%`;
-                            if (progressText) {
-                                progressText.textContent = `Terkonfirmasi Server Firestore: ${ok} sukses${err > 0 ? ', ' + err + ' gagal' : ''} (${processed}/${tot})...`;
-                            }
-                        }
-                    );
-                    successCount = batchResult.successCount;
-                    errorCount = batchResult.errorCount;
-                    errorDetails = batchResult.errors || [];
-                    if (Array.isArray(batchResult.failedRows) && batchResult.failedRows.length > 0) {
-                        // Simpan hanya baris/batch yang gagal di _parsedExcelRows agar jika tombol diklik ulang (Retry),
-                        // sistem HANYA mengirim ulang batch yang gagal tanpa menduplikasi batch yang sudah berhasil!
-                        _parsedExcelRows = batchResult.failedRows;
+                if (window.JNTBackgroundJobs && typeof window.JNTBackgroundJobs.startExcelImportJob === 'function') {
+                    const startedJob = await window.JNTBackgroundJobs.startExcelImportJob(_parsedExcelRows, {
+                        upsert: upsertMode,
+                        fileName
+                    });
+                    _activeExcelJobId = startedJob.id;
+                    if (window.showToastNotification) {
+                        window.showToastNotification(
+                            '📤 UPLOAD BERJALAN DI LATAR BELAKANG',
+                            `${startedJob.total} data sedang diproses. Anda aman berpindah ke menu lain, proses tetap lanjut sampai 100%.`,
+                            'info',
+                            5500
+                        );
                     }
-                } else {
-                    for (let i = 0; i < total; i++) {
-                        const row = _parsedExcelRows[i];
-                        try {
-                            await JNTFirebaseService.importTripFromExcel(row, { upsert: upsertMode });
-                            successCount++;
-                        } catch (err) {
-                            console.warn(`[IMPORT ERROR] Baris ${i + 1} (${row.kodeTugas}):`, err);
-                            errorCount++;
-                            errorDetails.push(err.message || String(err));
-                        }
-                        const pct = Math.round(((i + 1) / total) * 100);
-                        if (progressBar) progressBar.style.width = `${pct}%`;
-                        if (progressPct) progressPct.textContent = `${pct}%`;
-                        if (progressText) progressText.textContent = `Menyimpan ${i + 1} dari ${total} data perjalanan...`;
-                    }
+                    return;
                 }
-            } catch (fatalErr) {
-                errorCount = total - successCount;
-                errorDetails.push(fatalErr.message || String(fatalErr));
-            }
-
-            // Log Audit Event
-            const activeUser = sessionStorage.getItem('jnt_active_username') || 'Operator';
-            if (successCount > 0) {
-                await JNTFirebaseService.logAuditEvent({
-                    waktu: JNTFirebaseService.formatStandardDateTime(),
-                    operator: activeUser,
-                    shiftId: JNTFirebaseService.getActiveShiftId(),
-                    modul: "Report & Excel",
-                    kodeTugas: "-",
-                    aktivitas: `Upload Excel SLA/4H (Firestore WriteBatch): ${successCount} berhasil, ${errorCount} gagal`
-                });
-            }
-
-            btn.disabled = false;
-            btn.textContent = '🚀 Sinkronkan Ke SLA & Monitoring';
-            if (progressText) {
-                progressText.textContent = `Selesai: ${successCount} terkonfirmasi di Cloud Firestore, ${errorCount} gagal/dilewati.`;
-            }
-
-            if (successCount > 0 && errorCount === 0) {
-                if (window.showToastNotification) {
-                    window.showToastNotification(
-                        "🚀 SINKRONISASI FIRESTORE SUKSES",
-                        `Seluruh ${successCount} data perjalanan telah terkonfirmasi tersimpan di Cloud Firestore!`,
-                        "success"
-                    );
-                } else {
-                    alert(`✅ Sinkronisasi Berhasil!\n${successCount} data perjalanan telah terkonfirmasi tersimpan di Cloud Firestore.`);
-                }
-                setTimeout(() => {
-                    resetExcelUpload();
-                    switchReportTab('sla');
-                }, 1200);
-            } else if (successCount > 0 && errorCount > 0) {
-                const sampleErr = errorDetails[0] ? `\nContoh penyebab: ${errorDetails[0]}` : '';
-                if (window.showToastNotification) {
-                    window.showToastNotification(
-                        "⚠️ SINKRONISASI SEBAGIAN",
-                        `${successCount} data tersimpan ke Firestore, namun ${errorCount} data gagal.${sampleErr}`,
-                        "warning",
-                        7000
-                    );
-                }
-                alert(`⚠️ Sinkronisasi Sebagian:\n• Berhasil tersimpan di Cloud Firestore: ${successCount} trip\n• Gagal / Dilewati: ${errorCount} trip${sampleErr}`);
-            } else {
-                const sampleErr = errorDetails[0] || 'Koneksi ke Cloud Firestore terputus atau kuota penuh.';
-                if (window.showToastNotification) {
-                    window.showToastNotification(
-                        "❌ SINKRONISASI GAGAL",
-                        `Tidak ada data yang tersimpan ke Cloud Firestore: ${sampleErr}`,
-                        "error",
-                        7000
-                    );
-                }
-                alert(`❌ Gagal Menyimpan ke Cloud Firestore!\nPenyebab: ${sampleErr}`);
+            } catch (bgErr) {
+                console.error('[BG EXCEL JOB ERROR]', bgErr);
+                btn.disabled = false;
+                btn.textContent = '🚀 Sinkronkan Ke SLA & Monitoring';
+                alert('❌ Gagal memulai proses upload latar belakang: ' + (bgErr.message || bgErr));
+                return;
             }
         });
 
