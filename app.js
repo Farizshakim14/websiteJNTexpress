@@ -925,13 +925,18 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             let emailToReset = val.includes('@') ? val.toLowerCase() : '';
+            if (!emailToReset && typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.resolveEmailFromIdentifier === 'function') {
+                try {
+                    emailToReset = await JNTFirebaseService.resolveEmailFromIdentifier(val);
+                } catch (_) { }
+            }
             if (!emailToReset && window.db) {
                 try {
                     const uname = val.toLowerCase();
                     const docSnap = await window.db.collection('users').doc(uname).get();
                     if (docSnap.exists) {
                         const d = docSnap.data();
-                        emailToReset = (d.email || d.emailPerusahaan || `${uname}@jtexpress.co.id`).toLowerCase().trim();
+                        emailToReset = (d.email || d.emailPerusahaan || '').toLowerCase().trim();
                     }
                 } catch (_) { }
             }
@@ -942,7 +947,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (window.auth) {
                     await window.auth.sendPasswordResetEmail(emailToReset);
                     if (alertBoxEl) {
-                        alertBoxEl.textContent = `✅ Link reset password dikirim ke ${emailToReset}. Cek email Anda.`;
+                        alertBoxEl.textContent = `✅ Link reset password dikirim ke ${emailToReset}. Silakan cek Inbox atau folder Spam email Anda.`;
                         alertBoxEl.style.color = '#10B981';
                     }
                 } else {
@@ -950,7 +955,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             } catch (err) {
                 if (alertBoxEl) {
-                    alertBoxEl.textContent = `❌ ${err.message || 'Gagal mengirim link reset password.'}`;
+                    const code = err && err.code ? err.code : '';
+                    let friendlyMsg = err.message || 'Gagal mengirim link reset password.';
+                    if (code === 'auth/user-not-found') {
+                        friendlyMsg = `Email ${emailToReset} belum terdaftar di sistem. Masukkan alamat email akun Anda yang lengkap (misal nama@jet.co.id) atau hubungi Admin IT.`;
+                    } else if (code === 'auth/invalid-email') {
+                        friendlyMsg = `Format email "${emailToReset}" tidak valid. Mohon masukkan alamat email akun Anda.`;
+                    } else if (code === 'auth/too-many-requests') {
+                        friendlyMsg = 'Terlalu banyak permintaan reset. Mohon tunggu beberapa menit lalu coba lagi.';
+                    }
+                    alertBoxEl.textContent = `❌ ${friendlyMsg}`;
                     alertBoxEl.style.color = '#EF4444';
                 }
             } finally {
@@ -1521,10 +1535,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 const normalized = clean.includes('.') ? clean : `${clean}.html`;
                 return !restrictedSet.has(normalized);
             },
-            canDeleteOperational: isPrivileged,
-            canWriteSLA: !isVendor && !isFinance,
+            canDeleteOperational: isPrivileged || isStaff,
+            canDeleteTrouble: isPrivileged,
+            canWriteSLA: !isFinance,
             canWriteMonitoring: !isFinance,
-            canFinishMonitoring: !isVendor && !isFinance,
+            canFinishMonitoring: !isFinance,
             canWriteTrouble: !isFinance,
             canUploadExcel: !isVendor && !isFinance,
             canManageUsers: isPrivileged,
@@ -1573,14 +1588,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
         toggleSelectors([
             '#btn-bulk-del-outbound', '#btn-bulk-del-return', '#btn-bulk-del-mon',
-            '#btn-delete-incident', '.btn-sla-action.btn-delete', '.btn-icon-delete-sq',
-            '.btn-delete-trouble-row', '.btn-delete-master-trip'
+            '.btn-sla-action.btn-delete', '.btn-icon-delete-sq'
         ], perms.canDeleteOperational);
+
+        toggleSelectors([
+            '#btn-delete-incident', '.btn-delete-trouble-row', '.btn-delete-master-trip'
+        ], perms.canDeleteTrouble);
 
         toggleSelectors([
             '#btn-input-keberangkatan', '#btn-update-sla-outbound',
             '#btn-input-balikan', '#btn-update-sla-return',
-            '.btn-sla-action.btn-edit'
+            '.btn-sla-action.btn-edit', '.btn-sla-kosongan'
         ], perms.canWriteSLA);
 
         toggleSelectors(['.btn-finish-action'], perms.canFinishMonitoring);
@@ -3077,7 +3095,6 @@ document.addEventListener('DOMContentLoaded', () => {
             const elTitle = document.getElementById('sh-active-title');
             const elMeta = document.getElementById('sh-active-meta');
             const elBadge = document.getElementById('sh-active-status-badge');
-            const elSyncSum = document.getElementById('sh-active-sync-summary');
             const elStartLbl = document.getElementById('sh-start-time-label');
             const elEndLbl = document.getElementById('sh-end-time-label');
 
@@ -3086,9 +3103,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (elMeta) elMeta.textContent = `Tanggal Tugas: ${activeShift.tanggal || 'Hari Ini'} • Durasi Operasional: ${activeShift.jamMulai || '08:30'} - ${activeShift.jamSelesai || '20:30'} WIB`;
             if (elStartLbl) elStartLbl.textContent = `${activeShift.jamMulai || '08:30'} WIB`;
             if (elEndLbl) elEndLbl.textContent = `${activeShift.jamSelesai || '20:30'} WIB`;
-            if (elSyncSum) {
-                elSyncSum.textContent = `⚡ Live Sync: ${metrics.totalTrips} Armada • ${metrics.monCheckins} Check-in 4H • ${metrics.slaUpdates} SLA`;
-            }
 
             if (elBadge) {
                 if (activeShift.status === 'AKTIF') {
@@ -3511,6 +3525,160 @@ document.addEventListener('DOMContentLoaded', () => {
         const btnEditShift = document.getElementById('btn-open-edit-shift');
         const btnEndShift = document.getElementById('btn-open-end-shift');
         const btnCopyId = document.getElementById('btn-copy-shift-id');
+        const btnPrintHandover = document.getElementById('btn-print-shift-handover');
+
+        if (btnPrintHandover) {
+            btnPrintHandover.addEventListener('click', () => {
+                try {
+                    const activeShift = JNTFirebaseService.getActiveShift ? JNTFirebaseService.getActiveShift() : {};
+                    const shiftId = activeShift.shiftId || activeShift.id || '-';
+                    const metrics = JNTFirebaseService.calculateShiftMetrics ? JNTFirebaseService.calculateShiftMetrics(shiftId) : {};
+                    const op1 = (activeShift.operator1 && activeShift.operator1.nama) || sessionStorage.getItem('jnt_active_username') || '-';
+                    const op2 = (activeShift.operator2 && activeShift.operator2.nama) || '-';
+                    const op1Tugas = (activeShift.operator1 && activeShift.operator1.tugas) || 'Monitoring 4 Jam';
+                    const op2Tugas = (activeShift.operator2 && activeShift.operator2.tugas) || 'SLA Vendor & Rekap';
+                    const printedAt = new Date().toLocaleString('id-ID', {
+                        timeZone: 'Asia/Jakarta',
+                        day: '2-digit', month: 'long', year: 'numeric',
+                        hour: '2-digit', minute: '2-digit', second: '2-digit'
+                    }) + ' WIB';
+
+                    const monAll = JNTFirebaseService.getLocalStore('monitoring_4h') || [];
+                    const ongoingTrips = monAll.filter(m => {
+                        if (!m) return false;
+                        const st = String(m.statusPerjalanan || '').toUpperCase();
+                        const hasArr = m.jamSampaiAktual && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(m.jamSampaiAktual).trim());
+                        return !hasArr && st !== 'COMPLETED' && st !== 'SUDAH SELESAI';
+                    });
+
+                    const trbAll = JNTFirebaseService.getLocalStore('troubles') || [];
+                    const activeTroubles = trbAll.filter(t => {
+                        if (!t) return false;
+                        const st = String(t.status || '').toUpperCase();
+                        return st !== 'SUDAH SELESAI' && st !== 'SELESAI' && st !== 'RESOLVED';
+                    });
+
+                    const escP = (v) => jntEscapeHtml(String(v ?? '-'));
+                    const ongoingRowsHtml = ongoingTrips.length > 0
+                        ? ongoingTrips.slice(0, 60).map((m, idx) => `
+                            <tr>
+                                <td style="text-align:center;">${idx + 1}</td>
+                                <td><strong>${escP(m.kodeTugas || m.id)}</strong>${(m.isBalikan || m.tripType === 'RETURN') ? ' <span class="tag-ret">BALIKAN</span>' : ''}</td>
+                                <td>${escP(m.platNomor)}</td>
+                                <td>${escP(m.vendor)}</td>
+                                <td>${escP(m.tlc || m.trip || m.namaRute)}</td>
+                                <td>${escP(m.lastUpdateLokasi || '-')} (${escP(m.lastUpdateSlot || '-')})</td>
+                                <td style="text-align:center;"><strong>${escP(m.statusPerjalanan || 'ON PROGRESS')}</strong></td>
+                            </tr>`).join('')
+                        : '<tr><td colspan="7" style="text-align:center;color:#64748B;padding:12px;">Tidak ada armada yang masih berjalan (semua sudah selesai).</td></tr>';
+
+                    const troubleRowsHtml = activeTroubles.length > 0
+                        ? activeTroubles.slice(0, 40).map((t, idx) => `
+                            <tr>
+                                <td style="text-align:center;">${idx + 1}</td>
+                                <td><strong>${escP(t.kodeTugas)}</strong></td>
+                                <td>${escP(t.platNomor)}</td>
+                                <td>${escP(t.jenis || t.kategoriTrouble)}</td>
+                                <td>${escP(t.lokasiKejadian)}</td>
+                                <td>${escP(t.deskripsi || '-')}</td>
+                                <td style="text-align:center;"><strong>${escP(t.status)}</strong></td>
+                            </tr>`).join('')
+                        : '<tr><td colspan="7" style="text-align:center;color:#64748B;padding:12px;">Tidak ada laporan Trouble / Laka aktif.</td></tr>';
+
+                    const htmlDoc = `<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<title>Berita Acara Serah Terima Shift - ${escP(shiftId)}</title>
+<style>
+  @page { size: A4; margin: 14mm; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0F172A; font-size: 11.5px; line-height: 1.45; margin: 0; }
+  .ba-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #E30613; padding-bottom: 10px; margin-bottom: 14px; }
+  .ba-brand { font-size: 20px; font-weight: 900; color: #E30613; letter-spacing: 0.4px; }
+  .ba-title { font-size: 15px; font-weight: 800; color: #0F172A; margin: 2px 0 0 0; }
+  .ba-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; }
+  .ba-kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px; }
+  .ba-kpi { border: 1px solid #CBD5E1; border-radius: 8px; padding: 8px 10px; text-align: center; }
+  .ba-kpi strong { display: block; font-size: 17px; color: #0F172A; }
+  .ba-kpi span { font-size: 10px; color: #475569; text-transform: uppercase; font-weight: 700; }
+  h4 { margin: 14px 0 6px 0; font-size: 12.5px; color: #0F172A; border-left: 4px solid #E30613; padding-left: 8px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 10.5px; }
+  th, td { border: 1px solid #CBD5E1; padding: 5px 7px; text-align: left; }
+  th { background: #F1F5F9; font-weight: 800; color: #334155; }
+  .tag-ret { background: #DBEAFE; color: #1D4ED8; font-size: 9px; font-weight: 800; padding: 1px 4px; border-radius: 4px; }
+  .ba-sign-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 24px; page-break-inside: avoid; }
+  .ba-sign-box { text-align: center; }
+  .ba-sign-line { margin-top: 52px; border-top: 1px solid #334155; padding-top: 4px; font-weight: 700; }
+  .no-print { margin-bottom: 12px; text-align: right; }
+  @media print { .no-print { display: none; } }
+</style>
+</head>
+<body>
+  <div class="no-print">
+    <button onclick="window.print()" style="background:#E30613;color:#fff;border:none;border-radius:6px;padding:8px 16px;font-weight:700;cursor:pointer;">🖨️ Cetak / Simpan PDF</button>
+  </div>
+  <div class="ba-header">
+    <div>
+      <div class="ba-brand">J&amp;T EXPRESS — TMS</div>
+      <div class="ba-title">BERITA ACARA SERAH TERIMA SHIFT OPERASIONAL</div>
+    </div>
+    <div style="text-align:right;font-size:11px;color:#475569;">
+      <div><strong>Shift ID:</strong> ${escP(shiftId)}</div>
+      <div><strong>Dicetak:</strong> ${escP(printedAt)}</div>
+    </div>
+  </div>
+  <div class="ba-meta-grid">
+    <div><strong>Periode Shift:</strong> ${escP(activeShift.namaShift || ((activeShift.jamMulai || '08:30') + ' - ' + (activeShift.jamSelesai || '20:30') + ' WIB'))}</div>
+    <div><strong>Tanggal Tugas:</strong> ${escP(activeShift.tanggal || 'Hari Ini')}</div>
+    <div><strong>Operator 1:</strong> ${escP(op1)} (${escP(op1Tugas)})</div>
+    <div><strong>Operator 2:</strong> ${escP(op2)} (${escP(op2Tugas)})</div>
+  </div>
+  <div class="ba-kpi-row">
+    <div class="ba-kpi"><span>Armada On Progress</span><strong>${ongoingTrips.length}</strong></div>
+    <div class="ba-kpi"><span>Total Trip Shift</span><strong>${metrics.totalTrips ?? ongoingTrips.length}</strong></div>
+    <div class="ba-kpi"><span>Check-in 4 Jam</span><strong>${metrics.monCheckins ?? 0}</strong></div>
+    <div class="ba-kpi"><span>Trouble Aktif</span><strong style="color:${activeTroubles.length > 0 ? '#DC2626' : '#16A34A'};">${activeTroubles.length}</strong></div>
+  </div>
+  <h4>1. Daftar Armada Masih Berjalan (Serah Terima Pemantauan) — ${ongoingTrips.length} Unit</h4>
+  <table>
+    <thead><tr><th style="width:28px;text-align:center;">No</th><th>Kode Tugas</th><th>Plat</th><th>Vendor</th><th>TLC / Rute</th><th>Update Terakhir</th><th style="text-align:center;">Status</th></tr></thead>
+    <tbody>${ongoingRowsHtml}</tbody>
+  </table>
+  <h4>2. Laporan Trouble &amp; Laka Aktif (Wajib Tindak Lanjut) — ${activeTroubles.length} Kasus</h4>
+  <table>
+    <thead><tr><th style="width:28px;text-align:center;">No</th><th>Kode Tugas</th><th>Plat</th><th>Jenis Kendala</th><th>Lokasi</th><th>Keterangan</th><th style="text-align:center;">Status</th></tr></thead>
+    <tbody>${troubleRowsHtml}</tbody>
+  </table>
+  <div class="ba-sign-grid">
+    <div class="ba-sign-box">
+      <div>Menyerahkan (Shift Sebelumnya)</div>
+      <div class="ba-sign-line">${escP(op1)} / ${escP(op2)}</div>
+    </div>
+    <div class="ba-sign-box">
+      <div>Menerima (Shift Berikutnya)</div>
+      <div class="ba-sign-line">( ........................................ )</div>
+    </div>
+    <div class="ba-sign-box">
+      <div>Mengetahui (Supervisor / PIC)</div>
+      <div class="ba-sign-line">( ........................................ )</div>
+    </div>
+  </div>
+  <script>window.addEventListener('load', () => { setTimeout(() => window.print(), 250); });<\/script>
+</body>
+</html>`;
+                    const w = window.open('', '_blank', 'width=960,height=780');
+                    if (!w) {
+                        alert('Popup diblokir browser. Izinkan popup untuk mencetak Berita Acara Shift.');
+                        return;
+                    }
+                    w.document.open();
+                    w.document.write(htmlDoc);
+                    w.document.close();
+                } catch (err) {
+                    alert('Gagal menyiapkan Berita Acara Shift: ' + (err.message || err));
+                }
+            });
+        }
 
         // Auto-sync Shift Name & Penugasan Dropdowns in "Mulai Shift Baru", "Handover", & "Edit Shift" Modals
         const stNamaSelect = document.getElementById('st-nama-select');
@@ -4128,11 +4296,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 const statusBadge = t._isActiveOnRoad
                     ? `<span class="tr-opt-status onroad">ON ROAD</span>`
                     : `<span class="tr-opt-status done">SELESAI</span>`;
+                const tripTypeTag = (t.isBalikan || t.tripType === 'RETURN')
+                    ? `<span class="tr-opt-vendor" style="background:rgba(37,99,235,0.16);color:#60A5FA;border:1px solid rgba(96,165,250,0.35);">🔄 BALIKAN</span>`
+                    : '';
 
                 return `
                     <div class="tr-combobox-option ${idx === 0 ? 'is-highlighted' : ''}" role="option" data-kode="${kode}" data-idx="${idx}">
                         <div class="tr-opt-top">
                             <span class="tr-opt-kode">${kode}</span>
+                            ${tripTypeTag}
                             <span class="tr-opt-plat">🚛 ${plat}</span>
                             <span class="tr-opt-vendor">${vShort}</span>
                             ${statusBadge}

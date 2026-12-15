@@ -382,7 +382,7 @@
                             <span class="st-icon orange">⏱️</span>
                             <div>
                                 <h3 class="st-title">Pengaturan Estimasi Sampai per Rute (SLA)</h3>
-                                <span class="rsla-subtitle">Atur target waktu Keberangkatan, Balikan, dan Roundtrip (format <strong>HH:MM</strong>) tiap rute. Perubahan otomatis sinkron ke SLA Vendor, Monitoring 4 Jam, Dashboard &amp; Report.</span>
+                                <span class="rsla-subtitle">Atur target waktu Keberangkatan, Balikan, dan Roundtrip (format <strong>HH:MM</strong>) tiap rute. Perubahan hanya berlaku untuk armada <strong>sedang berjalan &amp; seterusnya</strong> mulai tanggal yang dipilih — armada yang sudah sampai tidak ikut berubah.</span>
                             </div>
                         </div>
                         <div class="rsla-header-actions">
@@ -482,6 +482,42 @@
 
     </div>
 
+    <!-- Modal Pilih Tanggal Mulai Berlaku Perubahan Estimasi SLA -->
+    <div id="modal-rsla-effective-date" class="rsla-modal-overlay hidden" role="dialog" aria-modal="true"
+        aria-labelledby="rsla-modal-title">
+        <div class="rsla-modal-box">
+            <div class="rsla-modal-header">
+                <div class="rsla-modal-title-wrap">
+                    <span class="rsla-modal-icon">📅</span>
+                    <div>
+                        <h3 id="rsla-modal-title">Tanggal Mulai Berlaku Estimasi</h3>
+                        <p id="rsla-modal-summary" class="rsla-modal-summary">Pilih tanggal mulai berlakunya perubahan estimasi sampai.</p>
+                    </div>
+                </div>
+                <button type="button" class="rsla-modal-close" id="btn-rsla-modal-close" aria-label="Tutup">✕</button>
+            </div>
+            <div class="rsla-modal-body">
+                <label for="rsla-effective-date-input" class="rsla-modal-label">
+                    Mau mulai dari tanggal berapa perubahan estimasi ini diberlakukan?
+                </label>
+                <div class="rsla-date-input-row">
+                    <input type="date" id="rsla-effective-date-input" class="rsla-modal-date-input">
+                    <div class="rsla-date-quick-btns">
+                        <button type="button" class="btn-rsla-quick" id="btn-rsla-date-today">Hari Ini</button>
+                        <button type="button" class="btn-rsla-quick" id="btn-rsla-date-tomorrow">Besok</button>
+                    </div>
+                </div>
+                <div class="rsla-impact-box" id="rsla-impact-preview">
+                    <!-- Dynamic preview populated by JS -->
+                </div>
+            </div>
+            <div class="rsla-modal-footer">
+                <button type="button" class="btn-rsla-outline" id="btn-rsla-modal-cancel">Batal</button>
+                <button type="button" class="btn-st-red" id="btn-rsla-modal-confirm">💾 Simpan &amp; Terapkan</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Firebase SDK Compat CDN -->
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
@@ -535,6 +571,120 @@
                 const retFmt = JNTFirebaseService.formatHoursToHHMM(Math.max(0, !isNaN(retH) ? retH : 0));
                 return outFmt === retFmt ? outFmt : `${outFmt} / ${retFmt}`;
             }
+
+            function getTodayYMD() {
+                if (typeof JNTFirebaseService._getTodayYMDWIB === 'function') {
+                    return JNTFirebaseService._getTodayYMDWIB();
+                }
+                const now = new Date();
+                const pad = n => String(n).padStart(2, '0');
+                return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+            }
+
+            function addDaysYMD(ymd, deltaDays) {
+                const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+                if (!m) return ymd;
+                const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays);
+                const pad = n => String(n).padStart(2, '0');
+                return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+            }
+
+            function formatYMDIndo(ymd) {
+                const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+                if (!m) return ymd || '-';
+                const months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+                return `${Number(m[3])} ${months[Number(m[2]) - 1] || m[2]} ${m[1]}`;
+            }
+
+            function formatYMDShort(ymd) {
+                const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+                if (!m) return '';
+                return `${m[3]}/${m[2]}/${m[1]}`;
+            }
+
+            // Modal pemilih Tanggal Mulai Berlaku
+            const effModal = document.getElementById('modal-rsla-effective-date');
+            const effSummaryEl = document.getElementById('rsla-modal-summary');
+            const effDateInput = document.getElementById('rsla-effective-date-input');
+            const effPreviewEl = document.getElementById('rsla-impact-preview');
+            const effBtnToday = document.getElementById('btn-rsla-date-today');
+            const effBtnTomorrow = document.getElementById('btn-rsla-date-tomorrow');
+            const effBtnClose = document.getElementById('btn-rsla-modal-close');
+            const effBtnCancel = document.getElementById('btn-rsla-modal-cancel');
+            const effBtnConfirm = document.getElementById('btn-rsla-modal-confirm');
+            let _effModalResolver = null;
+
+            function updateImpactPreview(ymd) {
+                if (!effPreviewEl) return;
+                const chosen = ymd || getTodayYMD();
+                const prevDay = addDaysYMD(chosen, -1);
+                effPreviewEl.innerHTML = `
+                    <div class="rsla-impact-row ok">
+                        <span>✅</span>
+                        <span>Berlaku untuk armada yang <strong>sedang berjalan &amp; keberangkatan baru</strong> mulai <strong>${esc(formatYMDIndo(chosen))}</strong> dan seterusnya.</span>
+                    </div>
+                    <div class="rsla-impact-row lock">
+                        <span>🔒</span>
+                        <span>Armada yang <strong>sudah terlanjur sampai</strong> atau berangkat <strong>${esc(formatYMDIndo(prevDay))} ke bawah</strong> (sebelum ${esc(formatYMDIndo(chosen))}) <strong>tidak ikut berubah</strong>.</span>
+                    </div>
+                `;
+            }
+
+            function closeEffectiveDateModal(resultValue = null) {
+                if (effModal) effModal.classList.add('hidden');
+                if (typeof _effModalResolver === 'function') {
+                    const resolve = _effModalResolver;
+                    _effModalResolver = null;
+                    resolve(resultValue);
+                }
+            }
+
+            function askEffectiveDateModal(summaryText) {
+                return new Promise((resolve) => {
+                    if (!effModal || !effDateInput) {
+                        resolve(getTodayYMD());
+                        return;
+                    }
+                    _effModalResolver = resolve;
+                    const today = getTodayYMD();
+                    effDateInput.value = today;
+                    if (effSummaryEl) effSummaryEl.textContent = summaryText || 'Pilih tanggal mulai berlakunya perubahan estimasi sampai.';
+                    updateImpactPreview(today);
+                    effModal.classList.remove('hidden');
+                    effDateInput.focus();
+                });
+            }
+
+            effDateInput?.addEventListener('change', () => updateImpactPreview(effDateInput.value));
+            effDateInput?.addEventListener('input', () => updateImpactPreview(effDateInput.value));
+            effBtnToday?.addEventListener('click', () => {
+                const t = getTodayYMD();
+                if (effDateInput) effDateInput.value = t;
+                updateImpactPreview(t);
+            });
+            effBtnTomorrow?.addEventListener('click', () => {
+                const tm = addDaysYMD(getTodayYMD(), 1);
+                if (effDateInput) effDateInput.value = tm;
+                updateImpactPreview(tm);
+            });
+            effBtnClose?.addEventListener('click', () => closeEffectiveDateModal(null));
+            effBtnCancel?.addEventListener('click', () => closeEffectiveDateModal(null));
+            effBtnConfirm?.addEventListener('click', () => {
+                const val = (effDateInput?.value || '').trim();
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                    alert('Harap pilih tanggal mulai berlaku yang valid.');
+                    return;
+                }
+                closeEffectiveDateModal(val);
+            });
+            effModal?.addEventListener('click', (e) => {
+                if (e.target === effModal) closeEffectiveDateModal(null);
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && effModal && !effModal.classList.contains('hidden')) {
+                    closeEffectiveDateModal(null);
+                }
+            });
 
             function getFleetBadgeClass(code) {
                 const u = String(code || '').toUpperCase();
@@ -622,7 +772,10 @@
                             <input type="text" class="rsla-time-input" data-field="roundtrip" value="${esc(st.roundtrip)}" placeholder="HH:MM" aria-label="Roundtrip ${esc(item.code)}">
                         </td>
                         <td style="text-align: center;">
-                            <span class="rsla-effective-pill" data-eff-pill>${esc(effTxt)}</span>
+                            <div class="rsla-eff-stack">
+                                <span class="rsla-effective-pill" data-eff-pill>${esc(effTxt)}</span>
+                                ${item.isCustom && item.effectiveFrom ? `<span class="rsla-eff-date-tag" title="Perubahan estimasi berlaku mulai ${esc(formatYMDIndo(item.effectiveFrom))}">Mulai ${esc(formatYMDShort(item.effectiveFrom))}</span>` : ''}
+                            </div>
                         </td>
                         <td style="text-align: center;">
                             <div class="rsla-row-actions">
@@ -688,13 +841,16 @@
                         alert(`❌ Format durasi untuk ${code} tidak valid. Gunakan format HH:MM (contoh: 5:30 atau 19:40).`);
                         return;
                     }
+                    const chosenDate = await askEffectiveDateModal(`Rute ${code} (${orig.tlc}) → Estimasi baru ${calcEffectiveText(st.outbound, st.return)}`);
+                    if (!chosenDate) return;
+
                     btn.disabled = true;
                     try {
-                        await JNTFirebaseService.saveRouteSLASetting(st);
+                        await JNTFirebaseService.saveRouteSLASetting(st, { effectiveFrom: chosenDate });
                         dirtyEdits.delete(code);
                         loadCatalog();
                         if (window.showToastNotification) {
-                            window.showToastNotification('✅ ESTIMASI DISIMPAN', `Estimasi rute ${code} (${calcEffectiveText(st.outbound, st.return)}) berhasil disimpan.`, 'success');
+                            window.showToastNotification('✅ ESTIMASI DISIMPAN', `Estimasi rute ${code} (${calcEffectiveText(st.outbound, st.return)}) berlaku mulai ${formatYMDIndo(chosenDate)}.`, 'success');
                         }
                     } catch (err) {
                         alert(err.message || 'Gagal menyimpan estimasi rute.');
@@ -735,14 +891,18 @@
                     }
                 }
 
+                const previewNames = toSave.slice(0, 3).map(x => x.code).join(', ') + (toSave.length > 3 ? `, +${toSave.length - 3} lainnya` : '');
+                const chosenDate = await askEffectiveDateModal(`${toSave.length} rute akan diperbarui (${previewNames})`);
+                if (!chosenDate) return;
+
                 btnSaveAll.disabled = true;
                 btnSaveAll.textContent = '⏳ Menyimpan...';
                 try {
-                    const res = await JNTFirebaseService.saveRouteSLABatch(toSave);
+                    const res = await JNTFirebaseService.saveRouteSLABatch(toSave, { effectiveFrom: chosenDate });
                     dirtyEdits.clear();
                     loadCatalog();
                     if (window.showToastNotification) {
-                        window.showToastNotification('💾 ESTIMASI SLA TERSIMPAN', `${res.savedCount} rute berhasil disimpan & disinkronkan ke Cloud Firestore.`, 'success');
+                        window.showToastNotification('💾 ESTIMASI SLA TERSIMPAN', `${res.savedCount} rute berhasil disimpan & berlaku mulai ${formatYMDIndo(chosenDate)}.`, 'success');
                     }
                 } catch (err) {
                     alert(err.message || 'Gagal menyimpan perubahan estimasi rute.');
@@ -809,15 +969,18 @@
                     return;
                 }
 
+                const chosenDate = await askEffectiveDateModal(`Rute baru ${code} (${tlc}) → Estimasi ${calcEffectiveText(outbound, ret)}`);
+                if (!chosenDate) return;
+
                 btnConfirmAdd.disabled = true;
                 try {
-                    await JNTFirebaseService.saveRouteSLASetting({ tlc, code, outbound, return: ret, roundtrip, spareMinutes });
+                    await JNTFirebaseService.saveRouteSLASetting({ tlc, code, outbound, return: ret, roundtrip, spareMinutes }, { effectiveFrom: chosenDate });
                     addPanel?.classList.add('hidden');
                     if (document.getElementById('rsla-new-tlc')) document.getElementById('rsla-new-tlc').value = '';
                     if (document.getElementById('rsla-new-code')) document.getElementById('rsla-new-code').value = '';
                     loadCatalog();
                     if (window.showToastNotification) {
-                        window.showToastNotification('✅ RUTE DITAMBAHKAN', `Rute ${code} (${tlc}) berhasil ditambahkan.`, 'success');
+                        window.showToastNotification('✅ RUTE DITAMBAHKAN', `Rute ${code} (${tlc}) ditambahkan & berlaku mulai ${formatYMDIndo(chosenDate)}.`, 'success');
                     }
                 } catch (err) {
                     alert(err.message || 'Gagal menambahkan rute baru.');

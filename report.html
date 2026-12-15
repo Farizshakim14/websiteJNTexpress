@@ -288,38 +288,69 @@
 
                 <!-- TAB CONTENT 1: SLA REPORT -->
                 <div id="tab-content-sla" class="report-tab-pane">
+                    <!-- Filter Rentang Tanggal & Mode Rekap (Berangkat / Balikan / Roundtrip & Kosongan) -->
+                    <div class="rep-sla-toolbar"
+                        style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; padding:12px 16px; border-radius:12px; background:rgba(148,163,184,0.08); border:1px solid rgba(148,163,184,0.2);">
+                        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                            <button type="button" class="btn-rep-mode active" data-rep-sla-mode="outbound"
+                                style="padding:7px 13px; border-radius:8px; border:1px solid rgba(227,6,19,0.45); background:rgba(227,6,19,0.16); color:#E30613; font-size:12px; font-weight:800; cursor:pointer;">
+                                🚚 Berangkat (Outbound)
+                            </button>
+                            <button type="button" class="btn-rep-mode" data-rep-sla-mode="return"
+                                style="padding:7px 13px; border-radius:8px; border:1px solid rgba(148,163,184,0.3); background:transparent; color:#94A3B8; font-size:12px; font-weight:700; cursor:pointer;">
+                                🔄 Balikan (Return)
+                            </button>
+                            <button type="button" class="btn-rep-mode" data-rep-sla-mode="roundtrip"
+                                style="padding:7px 13px; border-radius:8px; border:1px solid rgba(148,163,184,0.3); background:transparent; color:#94A3B8; font-size:12px; font-weight:700; cursor:pointer;">
+                                🔁 Roundtrip (PP) &amp; Kosongan
+                            </button>
+                        </div>
+                        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+                            <label for="rep-sla-date-from" style="font-size:11.5px; font-weight:700; color:#94A3B8;">Dari:</label>
+                            <input type="date" id="rep-sla-date-from"
+                                style="padding:6px 10px; border-radius:8px; border:1px solid #334155; font-size:12px; font-weight:600;">
+                            <label for="rep-sla-date-to" style="font-size:11.5px; font-weight:700; color:#94A3B8;">Sampai:</label>
+                            <input type="date" id="rep-sla-date-to"
+                                style="padding:6px 10px; border-radius:8px; border:1px solid #334155; font-size:12px; font-weight:600;">
+                            <button type="button" id="btn-rep-sla-reset-date"
+                                style="padding:6px 11px; border-radius:8px; border:1px solid rgba(148,163,184,0.35); background:transparent; color:#94A3B8; font-size:11.5px; font-weight:700; cursor:pointer;">
+                                ↺ Semua Tanggal
+                            </button>
+                        </div>
+                    </div>
+
                     <div class="inc-kpi-grid">
                         <div class="inc-kpi-card" style="border-left: 4px solid #3B82F6;">
                             <div class="inc-kpi-info">
-                                <span class="inc-kpi-label">TOTAL TRIP MONITORING</span>
+                                <span class="inc-kpi-label" id="rep-kpi-lbl-total">TOTAL TRIP BERANGKAT</span>
                                 <div class="inc-kpi-val-row"><span class="inc-kpi-number"
                                         id="rep-kpi-total-trip">0</span></div>
-                                <span style="font-size: 11px; color: #64748B;">Total unit terdaftar di SLA</span>
+                                <span id="rep-kpi-sub-total" style="font-size: 11px; color: #64748B;">Total unit terdaftar di SLA</span>
                             </div>
                         </div>
                         <div class="inc-kpi-card" style="border-left: 4px solid #16A34A;">
                             <div class="inc-kpi-info">
-                                <span class="inc-kpi-label">ON TIME OUTBOUND</span>
+                                <span class="inc-kpi-label" id="rep-kpi-lbl-ontime">ON TIME OUTBOUND</span>
                                 <div class="inc-kpi-val-row"><span class="inc-kpi-number" id="rep-kpi-ontime-pct"
                                         style="color: #16A34A;">0%</span></div>
-                                <span style="font-size: 11px; color: #16A34A; font-weight: 600;">Sesuai target standar
+                                <span id="rep-kpi-sub-ontime" style="font-size: 11px; color: #16A34A; font-weight: 600;">Sesuai target standar
                                     SLA</span>
                             </div>
                         </div>
                         <div class="inc-kpi-card" style="border-left: 4px solid #DC2626;">
                             <div class="inc-kpi-info">
-                                <span class="inc-kpi-label">LATE OUTBOUND</span>
+                                <span class="inc-kpi-label" id="rep-kpi-lbl-late">LATE OUTBOUND</span>
                                 <div class="inc-kpi-val-row"><span class="inc-kpi-number" id="rep-kpi-late-count"
                                         style="color: #DC2626;">0 Unit</span></div>
-                                <span style="font-size: 11px; color: #DC2626;">Melebihi batas toleransi jam</span>
+                                <span id="rep-kpi-sub-late" style="font-size: 11px; color: #DC2626;">Melebihi batas toleransi jam</span>
                             </div>
                         </div>
                         <div class="inc-kpi-card" style="border-left: 4px solid #D97706;">
                             <div class="inc-kpi-info">
-                                <span class="inc-kpi-label">AKURASI SLA RUTE</span>
+                                <span class="inc-kpi-label" id="rep-kpi-lbl-acc">AKURASI SLA RUTE</span>
                                 <div class="inc-kpi-val-row"><span class="inc-kpi-number" id="rep-kpi-total-late-pp"
                                         style="color: #2563EB;">100%</span></div>
-                                <span style="font-size: 11px; color: #64748B;">Tingkat kepatuhan vendor</span>
+                                <span id="rep-kpi-sub-acc" style="font-size: 11px; color: #64748B;">🔄 Balikan: 0 • ⚪ Kosongan: 0</span>
                             </div>
                         </div>
                     </div>
@@ -328,9 +359,9 @@
                         <div class="inc-table-header"
                             style="display: flex; justify-content: space-between; align-items: center; padding: 16px 20px;">
                             <div>
-                                <h3 class="inc-table-title">Rekap Kinerja SLA
+                                <h3 class="inc-table-title" id="rep-sla-table-title">Rekap Kinerja SLA
                                     Vendor per Rute &amp; TLC</h3>
-                                <p style="font-size: 12px; color: #64748B; margin-top: 2px;">Analisis ketepatan waktu
+                                <p id="rep-sla-table-desc" style="font-size: 12px; color: #64748B; margin-top: 2px;">Analisis ketepatan waktu
                                     armada keluar (outbound) dan target durasi perjalanan.</p>
                             </div>
                             <div style="display: flex; gap: 8px;">
@@ -340,7 +371,7 @@
                         </div>
                         <div class="inc-table-scroll" style="overflow-x: auto;">
                             <table class="inc-data-table" id="table-report-sla" style="width: 100%;">
-                                <thead>
+                                <thead id="rep-sla-thead">
                                     <tr>
                                         <th style="width: 45px; text-align: center;">No</th>
                                         <th style="text-align: center;">TLC / Rute</th>
@@ -2245,24 +2276,44 @@
             if (typeof JNTFirebaseService === 'undefined') return;
 
             let _latestSlaList = [];
+            let _latestRetList = [];
             let _latestMonList = [];
             let _latestTrbList = [];
+            let _repSlaMode = 'outbound'; // 'outbound' | 'return' | 'roundtrip'
 
-            // Helper: Hitung status SLA item identik dengan Dashboard & SLA Vendor
-            const evaluateReportSlaItem = (item) => {
-                const st = String(item.statusSla || item.status || '').toUpperCase();
-                const dep = item.jamBerangkat || '';
-                const rawArr = (item.jamSampaiAktual && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(item.jamSampaiAktual).trim()))
-                    ? String(item.jamSampaiAktual).trim()
+            const isDateInReportRange = (rawDateStr) => {
+                const fromVal = document.getElementById('rep-sla-date-from')?.value || '';
+                const toVal = document.getElementById('rep-sla-date-to')?.value || '';
+                if (!fromVal && !toVal) return true;
+                if (!rawDateStr) return false;
+                const d = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.parseStandardDate)
+                    ? JNTFirebaseService.parseStandardDate(rawDateStr)
+                    : new Date(rawDateStr);
+                if (!d || isNaN(d.getTime())) return false;
+                const pad = n => String(n).padStart(2, '0');
+                const ymd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+                if (fromVal && ymd < fromVal) return false;
+                if (toVal && ymd > toVal) return false;
+                return true;
+            };
+
+            // Helper: Hitung status SLA item identik dengan Dashboard & SLA Vendor (mendukung Outbound & Balikan)
+            const evaluateReportSlaItem = (item, isReturn = false) => {
+                const st = String(isReturn ? (item.statusSla || item.statusBalikan || item.statusPerjalanan || '') : (item.statusSla || item.status || '')).toUpperCase();
+                const dep = isReturn ? (item.jamBerangkatGateway || item.jamBerangkat || '') : (item.jamBerangkat || '');
+                const rawArrVal = isReturn ? (item.jamSampaiJKT999 || item.jamSampaiAktual || '') : (item.jamSampaiAktual || '');
+                const rawArr = (rawArrVal && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(rawArrVal).trim()))
+                    ? String(rawArrVal).trim()
                     : '';
                 const cleanArr = (rawArr && JNTFirebaseService.normalizeArrivalAgainstDeparture)
                     ? JNTFirebaseService.normalizeArrivalAgainstDeparture(dep, rawArr)
                     : rawArr;
-                const targetH = JNTFirebaseService.resolveEffectiveTargetSLAHours
-                    ? JNTFirebaseService.resolveEffectiveTargetSLAHours(item)
-                    : (parseFloat(item.targetSLAHours || item.targetSLAOutboundHours || item.targetSLA) || 16);
+                const targetH = isReturn
+                    ? (JNTFirebaseService.resolveEffectiveReturnSLAHours ? JNTFirebaseService.resolveEffectiveReturnSLAHours(item) : (parseFloat(item.targetSLABalikanHours || item.targetSLAHours) || 16))
+                    : (JNTFirebaseService.resolveEffectiveTargetSLAHours ? JNTFirebaseService.resolveEffectiveTargetSLAHours(item) : (parseFloat(item.targetSLAHours || item.targetSLAOutboundHours || item.targetSLA) || 16));
 
-                let isLate = (st === 'LATE' || st === 'TERLAMBAT' || st === 'KENDALA' || (item.lateMinutes && Number(item.lateMinutes) > 0));
+                const lateVal = isReturn ? item.totalTelatMinutes : item.lateMinutes;
+                let isLate = (st === 'LATE' || st === 'TERLAMBAT' || st === 'KENDALA' || (lateVal && Number(lateVal) > 0));
                 let isCompleted = (st === 'ON TIME' || st === 'COMPLETED' || st === 'SUDAH SAMPAI' || st === 'SUDAH SELESAI' || cleanArr !== '');
 
                 if (window.SLACountdownEngine && dep) {
@@ -2280,22 +2331,160 @@
             };
 
             const renderSlaReportTableAndKpis = () => {
-                const slaList = _latestSlaList || [];
-                const total = slaList.length;
+                const outList = (_latestSlaList || []).filter(i => isDateInReportRange(i.jamBerangkat));
+                const retList = (_latestRetList || []).filter(i => isDateInReportRange(i.jamBerangkatGateway || i.jamBerangkat));
+                const retByAsal = new Map();
+                (_latestRetList || []).forEach(r => {
+                    const k = String(r.kodeTugasAsal || r.kodeAsal || r.id || '').trim().toUpperCase();
+                    if (k) retByAsal.set(k, r);
+                });
+
+                let countAdaBalikan = 0;
+                let countKosongan = 0;
+                let countBelumBalikan = 0;
+                outList.forEach(o => {
+                    const kUp = String(o.kodeTugas || o.id || '').trim().toUpperCase();
+                    if (retByAsal.has(kUp)) countAdaBalikan++;
+                    else if (o.noReturn || String(o.returnStatus || '').toUpperCase() === 'KOSONGAN') countKosongan++;
+                    else countBelumBalikan++;
+                });
+
+                const totalElem = document.getElementById('rep-kpi-total-trip');
+                const pctElem = document.getElementById('rep-kpi-ontime-pct');
+                const lateElem = document.getElementById('rep-kpi-late-count');
+                const routeAccElem = document.getElementById('rep-kpi-total-late-pp');
+                const lblTotal = document.getElementById('rep-kpi-lbl-total');
+                const lblOnTime = document.getElementById('rep-kpi-lbl-ontime');
+                const lblLate = document.getElementById('rep-kpi-lbl-late');
+                const lblAcc = document.getElementById('rep-kpi-lbl-acc');
+                const subAcc = document.getElementById('rep-kpi-sub-acc');
+                const tblTitle = document.getElementById('rep-sla-table-title');
+                const tblDesc = document.getElementById('rep-sla-table-desc');
+                const thead = document.getElementById('rep-sla-thead');
+                const tbody = document.querySelector('#table-report-sla tbody');
+                const routeQuery = (document.getElementById('filter-sla-route')?.value || '').toLowerCase().trim();
+
+                if (subAcc) subAcc.textContent = `🔄 Balikan: ${countAdaBalikan} • ⚪ Kosongan: ${countKosongan} • ⏳ Belum: ${countBelumBalikan}`;
+
+                if (_repSlaMode === 'roundtrip') {
+                    if (lblTotal) lblTotal.textContent = 'TOTAL TRIP ROUNDTRIP (PP)';
+                    if (lblOnTime) lblOnTime.textContent = 'ADA BALIKAN';
+                    if (lblLate) lblLate.textContent = 'KOSONGAN (TANPA BALIKAN)';
+                    if (lblAcc) lblAcc.textContent = 'AKURASI PP';
+                    if (tblTitle) tblTitle.textContent = 'Rekap Roundtrip (PP), Balikan & Kosongan per Rute';
+                    if (tblDesc) tblDesc.textContent = 'Ringkasan gabungan perjalanan Berangkat, Balikan, dan armada Kosongan (tanpa balikan) per rute.';
+                    if (thead) {
+                        thead.innerHTML = `<tr>
+                            <th style="width: 45px; text-align: center;">No</th>
+                            <th style="text-align: center;">TLC / Rute</th>
+                            <th style="text-align: center;">Total Berangkat</th>
+                            <th style="text-align: center;">🔄 Ada Balikan</th>
+                            <th style="text-align: center;">⚪ Kosongan</th>
+                            <th style="text-align: center;">⏳ Belum Balikan</th>
+                            <th style="text-align: center;">Target PP</th>
+                            <th style="text-align: center;">Late PP</th>
+                        </tr>`;
+                    }
+
+                    const rtStats = {};
+                    let totalLatePP = 0;
+                    outList.forEach(item => {
+                        const fmt = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.formatRuteAndTLC)
+                            ? JNTFirebaseService.formatRuteAndTLC(item)
+                            : { formattedTLC: item.tlc || item.trip || '-', ruteName: item.namaRute || item.trip || '-' };
+                        const targetPP = JNTFirebaseService.resolveEffectiveRoundtripSLAHours
+                            ? JNTFirebaseService.resolveEffectiveRoundtripSLAHours(item)
+                            : 32;
+                        const targetPPFmt = JNTFirebaseService.formatHoursToHHMM ? JNTFirebaseService.formatHoursToHHMM(targetPP) : `${targetPP} Jam`;
+                        const groupKey = `${fmt.formattedTLC}|${fmt.ruteName}`;
+                        if (!rtStats[groupKey]) {
+                            rtStats[groupKey] = { route: fmt.ruteName, tlc: fmt.formattedTLC, total: 0, adaBalikan: 0, kosongan: 0, belum: 0, targetPP: targetPPFmt, latePP: 0 };
+                        }
+                        const rec = rtStats[groupKey];
+                        rec.total++;
+                        const kUp = String(item.kodeTugas || item.id || '').trim().toUpperCase();
+                        const matchedRet = retByAsal.get(kUp);
+                        const outEval = evaluateReportSlaItem(item, false);
+                        if (matchedRet) {
+                            rec.adaBalikan++;
+                            const retEval = evaluateReportSlaItem(matchedRet, true);
+                            if (outEval.isLate || retEval.isLate) { rec.latePP++; totalLatePP++; }
+                        } else if (item.noReturn || String(item.returnStatus || '').toUpperCase() === 'KOSONGAN') {
+                            rec.kosongan++;
+                            if (outEval.isLate) { rec.latePP++; totalLatePP++; }
+                        } else {
+                            rec.belum++;
+                            if (outEval.isLate) { rec.latePP++; totalLatePP++; }
+                        }
+                    });
+
+                    const totalOut = outList.length;
+                    const accPP = totalOut > 0 ? Math.round(((totalOut - totalLatePP) / totalOut) * 100) : 100;
+                    if (totalElem) totalElem.textContent = totalOut;
+                    if (pctElem) pctElem.textContent = countAdaBalikan + ' Unit';
+                    if (lateElem) lateElem.textContent = countKosongan + ' Unit';
+                    if (routeAccElem) routeAccElem.textContent = accPP + '%';
+
+                    if (tbody) {
+                        let rowsArr = Object.values(rtStats);
+                        if (routeQuery) rowsArr = rowsArr.filter(r => r.route.toLowerCase().includes(routeQuery) || r.tlc.toLowerCase().includes(routeQuery));
+                        rowsArr.sort((a, b) => b.total - a.total);
+                        if (rowsArr.length === 0) {
+                            tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: #94A3B8; padding: 24px;">Belum ada data roundtrip pada rentang tanggal ini.</td></tr>`;
+                        } else {
+                            tbody.innerHTML = rowsArr.map((r, i) => `<tr>
+                                <td style="text-align: center; font-weight: 600;">${i + 1}</td>
+                                <td style="text-align: center; min-width: 115px;">
+                                    <div style="font-weight: 700; font-size: 12px; color: #2563EB;">${r.tlc}</div>
+                                    <div style="margin-top: 3px;"><span class="sla-trip-pill" style="font-size: 10.5px;">${r.route}</span></div>
+                                </td>
+                                <td style="text-align: center; font-weight: 700;">${r.total}</td>
+                                <td style="text-align: center;"><span style="color:#3B82F6; font-weight:700;">${r.adaBalikan}</span></td>
+                                <td style="text-align: center;"><span style="color:#F59E0B; font-weight:700;">${r.kosongan}</span></td>
+                                <td style="text-align: center;"><span style="color:#94A3B8; font-weight:700;">${r.belum}</span></td>
+                                <td style="text-align: center;">${r.targetPP}</td>
+                                <td style="text-align: center;"><strong style="color:${r.latePP > 0 ? '#DC2626' : '#16A34A'};">${r.latePP}</strong></td>
+                            </tr>`).join('');
+                        }
+                    }
+                    return;
+                }
+
+                const isRetMode = _repSlaMode === 'return';
+                const activeList = isRetMode ? retList : outList;
+                if (lblTotal) lblTotal.textContent = isRetMode ? 'TOTAL TRIP BALIKAN' : 'TOTAL TRIP BERANGKAT';
+                if (lblOnTime) lblOnTime.textContent = isRetMode ? 'ON TIME BALIKAN' : 'ON TIME OUTBOUND';
+                if (lblLate) lblLate.textContent = isRetMode ? 'LATE BALIKAN' : 'LATE OUTBOUND';
+                if (lblAcc) lblAcc.textContent = isRetMode ? 'AKURASI SLA BALIKAN' : 'AKURASI SLA RUTE';
+                if (tblTitle) tblTitle.textContent = isRetMode ? 'Rekap Kinerja SLA Balikan (Gateway → JKT999) per Rute' : 'Rekap Kinerja SLA Vendor (Berangkat) per Rute & TLC';
+                if (tblDesc) tblDesc.textContent = isRetMode ? 'Analisis ketepatan waktu armada pulang (balikan) menuju JKT999.' : 'Analisis ketepatan waktu armada keluar (outbound) dan target durasi perjalanan.';
+                if (thead) {
+                    thead.innerHTML = `<tr>
+                        <th style="width: 45px; text-align: center;">No</th>
+                        <th style="text-align: center;">TLC / Rute</th>
+                        <th>Wilayah</th>
+                        <th style="text-align: center;">Total Trip</th>
+                        <th style="text-align: center;">On Time</th>
+                        <th style="text-align: center;">Late</th>
+                        <th>Target SLA</th>
+                        <th style="text-align: center;">Akurasi SLA %</th>
+                    </tr>`;
+                }
+
+                const total = activeList.length;
                 let ontime = 0;
                 let late = 0;
-                let completedTotal = 0;
                 const routeStats = {};
 
-                slaList.forEach(item => {
-                    const { isLate, isOnTime, isCompleted, targetH } = evaluateReportSlaItem(item);
+                activeList.forEach(item => {
+                    const { isLate, isOnTime, targetH } = evaluateReportSlaItem(item, isRetMode);
                     if (isLate) late++;
                     else if (isOnTime) ontime++;
-                    if (isCompleted || isLate) completedTotal++;
 
                     const fmt = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.formatRuteAndTLC)
                         ? JNTFirebaseService.formatRuteAndTLC(item)
                         : { formattedTLC: item.tlc || item.trip || '-', ruteName: item.namaRute || item.trip || '-' };
+                    const targetFmt = JNTFirebaseService.formatHoursToHHMM ? JNTFirebaseService.formatHoursToHHMM(targetH) : `${targetH} Jam`;
                     const groupKey = `${fmt.formattedTLC}|${fmt.ruteName}`;
                     if (!routeStats[groupKey]) {
                         routeStats[groupKey] = {
@@ -2305,20 +2494,13 @@
                             total: 0,
                             ontime: 0,
                             late: 0,
-                            targetSLA: targetH + ' Jam'
+                            targetSLA: targetFmt
                         };
                     }
                     routeStats[groupKey].total++;
                     if (isOnTime) routeStats[groupKey].ontime++;
                     if (isLate) routeStats[groupKey].late++;
                 });
-
-                const totalElem = document.getElementById('rep-kpi-total-trip');
-                const pctElem = document.getElementById('rep-kpi-ontime-pct');
-                const lateElem = document.getElementById('rep-kpi-late-count');
-                const routeAccElem = document.getElementById('rep-kpi-total-late-pp');
-                const tbody = document.querySelector('#table-report-sla tbody');
-                const routeQuery = (document.getElementById('filter-sla-route')?.value || '').toLowerCase().trim();
 
                 const ontimePct = total > 0 ? Math.round((ontime / total) * 100) : 0;
                 const compliancePct = total > 0 ? Math.round(((total - late) / total) * 100) : 100;
@@ -2359,6 +2541,29 @@
                 }
             };
 
+            document.querySelectorAll('.btn-rep-mode[data-rep-sla-mode]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    _repSlaMode = btn.getAttribute('data-rep-sla-mode') || 'outbound';
+                    document.querySelectorAll('.btn-rep-mode[data-rep-sla-mode]').forEach(b => {
+                        const isAct = b === btn;
+                        b.classList.toggle('active', isAct);
+                        b.style.borderColor = isAct ? 'rgba(227,6,19,0.45)' : 'rgba(148,163,184,0.3)';
+                        b.style.background = isAct ? 'rgba(227,6,19,0.16)' : 'transparent';
+                        b.style.color = isAct ? '#E30613' : '#94A3B8';
+                        b.style.fontWeight = isAct ? '800' : '700';
+                    });
+                    renderSlaReportTableAndKpis();
+                });
+            });
+            document.getElementById('rep-sla-date-from')?.addEventListener('change', renderSlaReportTableAndKpis);
+            document.getElementById('rep-sla-date-to')?.addEventListener('change', renderSlaReportTableAndKpis);
+            document.getElementById('btn-rep-sla-reset-date')?.addEventListener('click', () => {
+                const df = document.getElementById('rep-sla-date-from');
+                const dt = document.getElementById('rep-sla-date-to');
+                if (df) df.value = '';
+                if (dt) dt.value = '';
+                renderSlaReportTableAndKpis();
+            });
             document.getElementById('filter-sla-route')?.addEventListener('input', renderSlaReportTableAndKpis);
 
             // Real-time Operator Performance Card Sync (Zero Dummy Names/Numbers)
@@ -2452,12 +2657,19 @@
                 if (op2Tot) op2Tot.textContent = `${slaList.length + completedArrivals + auditLogs.length} Aktivitas`;
             };
 
-            // Recalculate SLA KPIs & Table
+            // Recalculate SLA KPIs & Table (Outbound + Balikan + Roundtrip & Kosongan)
             JNTFirebaseService.subscribeSLAOutbound((slaList) => {
                 _latestSlaList = Array.isArray(slaList) ? slaList : [];
                 renderSlaReportTableAndKpis();
                 renderOperatorPerformanceReport();
             });
+
+            if (typeof JNTFirebaseService.subscribeSLAReturn === 'function') {
+                JNTFirebaseService.subscribeSLAReturn((retList) => {
+                    _latestRetList = Array.isArray(retList) ? retList : [];
+                    renderSlaReportTableAndKpis();
+                });
+            }
 
             // Recalculate Monitoring 4H KPIs & Table
             JNTFirebaseService.subscribeMonitoring4H((monList) => {

@@ -401,7 +401,16 @@
                                     <option value="KENDALA">KENDALA</option>
                                 </select>
                             </div>
-                            <div class="filter-group" style="grid-column: span 2;">
+                            <div class="filter-group" id="filter-group-return-status">
+                                <label for="filter-sla-return-status">Status Balikan</label>
+                                <select id="filter-sla-return-status" onchange="renderFilteredSLATables()">
+                                    <option value="">Semua Balikan</option>
+                                    <option value="PENDING">⏳ Belum Balikan</option>
+                                    <option value="ADA_BALIKAN">🔄 Ada Balikan</option>
+                                    <option value="KOSONGAN">⚪ Kosongan</option>
+                                </select>
+                            </div>
+                            <div class="filter-group">
                                 <label for="filter-sla-search">Cari Kode Tugas / Plat / Driver / Trip</label>
                                 <div style="position: relative;">
                                     <input type="text" id="filter-sla-search" oninput="window.onSLASearchInput && window.onSLASearchInput()"
@@ -492,6 +501,7 @@
                                     <th class="th-sortable" data-sort-table="outbound" data-sort-key="alasan">Alasan</th>
                                     <th class="th-sortable" data-sort-table="outbound" data-sort-key="inputBy">Input By</th>
                                     <th class="th-sortable" data-sort-table="outbound" data-sort-key="statusSla">Status SLA</th>
+                                    <th class="th-sortable" data-sort-table="outbound" data-sort-key="returnStatus" style="text-align: center;">Status Balikan</th>
                                     <th class="text-center">Aksi</th>
                                 </tr>
                             </thead>
@@ -925,6 +935,19 @@
                     </div>
                 </div>
 
+                <!-- Status Balikan Armada (Ada Balikan / Kosongan) -->
+                <div class="form-field" style="margin-bottom: 12px;">
+                    <label for="sla-out-return-status"
+                        style="font-size: 11px; font-weight: 700; color: #94A3B8; text-transform: uppercase; margin-bottom: 4px; display: block;">
+                        Status Balikan Armada
+                    </label>
+                    <select id="sla-out-return-status"
+                        style="background: #1E293B; color: #F1F5F9; border: 1px solid #334155; border-radius: 8px; padding: 9px 12px; font-size: 13px; font-weight: 600; width: 100%;">
+                        <option value="ADA_BALIKAN">🔄 Ada Balikan / Menunggu Input Balikan</option>
+                        <option value="KOSONGAN">⚪ Kosongan (Tidak Ada Balikan)</option>
+                    </select>
+                </div>
+
                 <!-- Catatan Kedatangan -->
                 <div class="form-field" style="margin-bottom: 14px;">
                     <label for="sla-out-catatan"
@@ -976,18 +999,34 @@
                     <input type="hidden" id="sla-ret-vendor" required>
                 </div>
 
+                <!-- 1B. PILIH ARMADA BERANGKAT YANG BELUM DIINPUT BALIKAN (OTOMATIS HILANG JIKA SUDAH DIINPUT) -->
+                <div class="form-field" style="margin-bottom: 12px;">
+                    <label for="sla-ret-origin-select">Pilih Armada Berangkat (Belum Diinput Balikan)</label>
+                    <select id="sla-ret-origin-select" onchange="onSLAReturnOriginSelectChange(this.value)"
+                        style="background-color: #172030; color: #F8FAFC; border: 1px solid var(--border-dark); border-radius: 6px; padding: 9px 12px; width: 100%; font-size: 12.5px; font-weight: 600;">
+                        <option value="">-- Pilih dari armada berangkat yang belum balikan (atau ketik manual) --</option>
+                    </select>
+                    <small id="sla-ret-eligible-hint" style="display:block; margin-top:4px; font-size:11px; color:#94A3B8;">Armada yang sudah diinput balikannya otomatis disembunyikan agar tidak double input.</small>
+                    <input type="hidden" id="sla-ret-kode-asal-hidden" value="">
+                </div>
+
+                <!-- Live Duplicate Warning Banner -->
+                <div id="sla-ret-dup-warning" class="hidden"
+                    style="margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(248, 113, 113, 0.5); color: #FCA5A5; font-size: 12px; font-weight: 700; line-height: 1.45;">
+                </div>
+
                 <!-- 2. DETAIL TUGAS & ARMADA BALIKAN -->
                 <div class="form-row-2">
                     <div class="form-field">
                         <label for="sla-ret-kode-balikan">Kode Tugas Balikan <span
                                 style="color:#EF4444;">*</span></label>
                         <input type="text" id="sla-ret-kode-balikan" placeholder="Contoh: DBGX260723RET01" required
-                            onblur="onSLAReturnCodeOrPlatInput()">
+                            oninput="onSLAReturnCodeOrPlatInput()" onblur="onSLAReturnCodeOrPlatInput()">
                     </div>
                     <div class="form-field">
                         <label for="sla-ret-plat">Plat Nomor Armada <span style="color:#EF4444;">*</span></label>
                         <input type="text" id="sla-ret-plat" placeholder="Contoh: B 9134 PXX" required
-                            onblur="onSLAReturnCodeOrPlatInput()">
+                            oninput="onSLAReturnCodeOrPlatInput()" onblur="onSLAReturnCodeOrPlatInput()">
                     </div>
                 </div>
 
@@ -1048,7 +1087,7 @@
                 <div class="modal-footer-btns"
                     style="margin-top: 22px; display: flex; justify-content: flex-end; gap: 12px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 16px;">
                     <button type="button" class="btn-modal-secondary modal-close-btn">&#10005; Batal</button>
-                    <button type="submit" class="btn-modal-danger">&#128640; Catat Mobil Keluar</button>
+                    <button type="submit" id="btn-submit-add-return" class="btn-modal-danger">&#128640; Catat Mobil Keluar</button>
                 </div>
             </form>
         </div>
@@ -1864,6 +1903,31 @@
                 ? JNTFirebaseService.formatHoursToHHMM(targetHours)
                 : (Number(targetHours).toFixed(2).replace(/\.?0+$/, '') + 'h');
 
+            var matchedRetObj = (window._slaReturnByAsalMap && i.kodeTugas)
+                ? window._slaReturnByAsalMap.get(String(i.kodeTugas).trim().toUpperCase())
+                : null;
+            var isKosonganOut = !matchedRetObj && Boolean(
+                i.noReturn || String(i.returnStatus || '').toUpperCase() === 'KOSONGAN' ||
+                (matchedInc && (matchedInc.noReturn || String(matchedInc.returnStatus || '').toUpperCase() === 'KOSONGAN'))
+            );
+            var returnStatusBadgeHtml = '';
+            if (matchedRetObj) {
+                var retCodeLbl = matchedRetObj.kodeTugasBalikan || matchedRetObj.kodeBalikan || matchedRetObj.kodeTugas || '';
+                var safeRetCodeJs = String(retCodeLbl).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                returnStatusBadgeHtml = '<button type="button" class="sla-ret-status-pill has-return" onclick="window.jumpToReturnTrip(\'' + safeRetCodeJs + '\')" title="Lihat data Balikan: ' + retCodeLbl + '">🔄 Ada Balikan</button>';
+            } else if (isKosonganOut) {
+                returnStatusBadgeHtml = '<span class="sla-ret-status-pill kosongan" title="Armada pulang kosongan / tidak ada balikan">⚪ Kosongan</span>';
+            } else {
+                returnStatusBadgeHtml = '<span class="sla-ret-status-pill pending" title="Belum diinput balikan atau belum ditandai kosongan">⏳ Belum Balikan</span>';
+            }
+
+            var kosonganToggleBtnHtml = '';
+            if (!matchedRetObj && (!window.jntGetRolePermissions || window.jntGetRolePermissions().canWriteSLA)) {
+                kosonganToggleBtnHtml = isKosonganOut
+                    ? '<button type="button" class="btn-sla-action btn-sla-kosongan is-active" onclick="window.toggleOutboundKosongan(\'' + safeOutKodeJs + '\', false)" title="Batalkan Status Kosongan (Aktifkan untuk Input Balikan)">↩️</button>'
+                    : '<button type="button" class="btn-sla-action btn-sla-kosongan" onclick="window.toggleOutboundKosongan(\'' + safeOutKodeJs + '\', true)" title="Tandai Kosongan (Tidak Ada Balikan)">⚪</button>';
+            }
+
             return '<td class="td-check-col"><input type="checkbox" class="bulk-row-checkbox" data-bulk-table="outbound" data-kode="' + safeOutKodeAttr + '"' + (isOutChecked ? ' checked' : '') + ' aria-label="Pilih ' + safeOutKodeAttr + '"></td>' +
                 '<td style="text-align:center; font-weight:700; color:#64748B;">' + (rowNum || 1) + '</td>' +
                 '<td><span class="kode-tugas-mono">' + (i.kodeTugas || '-') + '</span></td>' +
@@ -1884,8 +1948,10 @@
                 '<td>' + (i.alasan || '-') + '</td>' +
                 '<td><span style="font-size:10.5px; color:#94A3B8;">' + (i.inputBy || 'Operator') + '</span></td>' +
                 '<td style="text-align:center;"><div class="mon-status-cell"><span class="sla-live-status"></span></div></td>' +
+                '<td style="text-align:center;">' + returnStatusBadgeHtml + '</td>' +
                 '<td class="text-center"><div class="sla-action-buttons">' +
                 infoActionBtn +
+                kosonganToggleBtnHtml +
                 ((!window.jntGetRolePermissions || window.jntGetRolePermissions().canWriteSLA)
                     ? '<button class="btn-sla-action btn-edit" onclick="openUpdateOutboundModal(\'' + safeOutKodeJs + '\')" title="Update Kedatangan / Selesaikan Perjalanan">&#9999;&#65039;</button>'
                     : '') +
@@ -2165,7 +2231,10 @@
         })();
 
         window.selectVendorTab = function (vendorKey) {
-            window._currentVendorFilter = vendorKey;
+            var vScope = (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function')
+                ? JNTFirebaseService.getActiveVendorScope()
+                : null;
+            window._currentVendorFilter = (vScope && vScope.shortCode) ? vScope.shortCode : vendorKey;
             renderVendorTabs();
             renderFilteredSLATables();
         };
@@ -2174,11 +2243,25 @@
             var track = document.getElementById('excel-tabs-track');
             if (!track) return;
 
+            var vScope = (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function')
+                ? JNTFirebaseService.getActiveVendorScope()
+                : null;
+            if (vScope && vScope.shortCode) {
+                window._currentVendorFilter = vScope.shortCode;
+            }
+
             var cur = window._currentVendorFilter || 'ALL';
             var isOut = (window._currentSlaTab !== 'return');
             var rawList = isOut ? (window._rawSLAOutbound || []) : (window._rawSLAReturn || []);
 
-            var html = OFFICIAL_VENDORS.map(function (v) {
+            var visibleVendors = (vScope && vScope.shortCode)
+                ? OFFICIAL_VENDORS.filter(function (v) { return v.key === vScope.shortCode; })
+                : OFFICIAL_VENDORS;
+            if (vScope && vScope.shortCode && visibleVendors.length === 0) {
+                visibleVendors = [{ key: vScope.shortCode, name: vScope.shortCode, fullName: vScope.fullName || vScope.shortCode }];
+            }
+
+            var html = visibleVendors.map(function (v) {
                 var isActive = (cur === v.key) ? ' active' : '';
                 var isAll = (v.key === 'ALL') ? ' all-tab' : '';
                 var count = (v.key === 'ALL')
@@ -2308,6 +2391,12 @@
                         if (stObj && stObj.badgeText) return { val: stObj.badgeText, type: 'string' };
                     }
                     return { val: i.statusSla || i.status || '', type: 'string' };
+                }
+                case 'returnStatus': {
+                    var kUp = String(i.kodeTugas || '').trim().toUpperCase();
+                    if (window._slaReturnByAsalMap && window._slaReturnByAsalMap.has(kUp)) return { val: 'ADA BALIKAN', type: 'string' };
+                    if (i.noReturn || String(i.returnStatus || '').toUpperCase() === 'KOSONGAN') return { val: 'KOSONGAN', type: 'string' };
+                    return { val: 'BELUM BALIKAN', type: 'string' };
                 }
                 default:
                     return { val: '', type: 'string' };
@@ -2463,16 +2552,29 @@
 
         window.renderFilteredSLATables = function (keepPage = false) {
             try {
+                var vScopeActive = (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function')
+                    ? JNTFirebaseService.getActiveVendorScope()
+                    : null;
+                if (vScopeActive && vScopeActive.shortCode) {
+                    window._currentVendorFilter = vScopeActive.shortCode;
+                }
                 var cur = window._currentVendorFilter || 'ALL';
                 var outRaw = window._rawSLAOutbound || [];
                 var retRaw = window._rawSLAReturn || [];
 
-                // Pre-index Incoming & Outbound O(1) map untuk menghindari O(N^2) lookup di row builders
+                // Pre-index Incoming, Outbound & Return-by-Asal O(1) map untuk menghindari O(N^2) lookup di row builders
                 window._slaIncomingMap = new Map();
                 window._slaOutboundMap = new Map();
+                window._slaReturnByAsalMap = new Map();
                 for (var oIdx = 0; oIdx < outRaw.length; oIdx++) {
                     var outItem = outRaw[oIdx];
                     if (outItem && outItem.kodeTugas) window._slaOutboundMap.set(outItem.kodeTugas, outItem);
+                }
+                for (var rIdxMap = 0; rIdxMap < retRaw.length; rIdxMap++) {
+                    var rItem = retRaw[rIdxMap];
+                    if (!rItem) continue;
+                    var asalK = String(rItem.kodeTugasAsal || rItem.kodeAsal || rItem.id || '').trim().toUpperCase();
+                    if (asalK) window._slaReturnByAsalMap.set(asalK, rItem);
                 }
                 if (typeof JNTFirebaseService !== 'undefined') {
                     var incArr = JNTFirebaseService.getLocalStore('incoming') || [];
@@ -2551,6 +2653,20 @@
                         var st = hasArrived ? 'IN' : 'OUT';
                         if (i.statusSla === 'KENDALA' || i.statusBalikan === 'KENDALA' || (i.alasan && i.alasan.toLowerCase().includes('kendala'))) st = 'KENDALA';
                         return st === filterStatus;
+                    });
+                }
+
+                // 4B. Filter Status Balikan (Khusus Tabel Berangkat: Ada Balikan / Kosongan / Belum Balikan)
+                var filterRetStatus = document.getElementById('filter-sla-return-status') ? document.getElementById('filter-sla-return-status').value : '';
+                if (filterRetStatus) {
+                    filteredOut = filteredOut.filter(function (i) {
+                        var kUp = String(i.kodeTugas || '').trim().toUpperCase();
+                        var hasRet = Boolean(window._slaReturnByAsalMap && window._slaReturnByAsalMap.has(kUp));
+                        var isKos = !hasRet && Boolean(i.noReturn || String(i.returnStatus || '').toUpperCase() === 'KOSONGAN');
+                        if (filterRetStatus === 'ADA_BALIKAN') return hasRet;
+                        if (filterRetStatus === 'KOSONGAN') return isKos;
+                        if (filterRetStatus === 'PENDING') return !hasRet && !isKos;
+                        return true;
                     });
                 }
 
@@ -2658,7 +2774,7 @@
                 var tbodyOut = document.querySelector('#table-sla-outbound tbody');
                 if (tbodyOut) {
                     if (filteredOut.length === 0) {
-                        tbodyOut.innerHTML = '<tr><td colspan="18" style="text-align:center; padding:36px; color:#94A3B8;">' +
+                        tbodyOut.innerHTML = '<tr><td colspan="19" style="text-align:center; padding:36px; color:#94A3B8;">' +
                             '<div style="font-size:32px; margin-bottom:8px;">🚚💨</div>' +
                             '<strong style="font-size:14px; color:#F1F5F9;">Tidak ada perjalanan armada yang cocok dengan filter.</strong><br>' +
                             '<span style="font-size:12px; color:#94A3B8;">Klik tombol &ldquo;Reset&rdquo; atau &ldquo;Input Keberangkatan&rdquo; untuk mencatat armada baru.</span>' +
@@ -2676,11 +2792,15 @@
                                 var fmt = formatRuteAndTLC(i);
                                 var hasPhotoFlag = (i.fotoSampai || i.hasFotoSampai) ? '1' : '0';
                                 var effH = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours) ? JNTFirebaseService.resolveEffectiveTargetSLAHours(i) : (i.targetSLAHours || 16);
+                                var kUp = String(i.kodeTugas || '').trim().toUpperCase();
+                                var retFlag = (window._slaReturnByAsalMap && window._slaReturnByAsalMap.has(kUp))
+                                    ? ('RET:' + (window._slaReturnByAsalMap.get(kUp).kodeTugasBalikan || '1'))
+                                    : ((i.noReturn || String(i.returnStatus || '').toUpperCase() === 'KOSONGAN') ? 'KOSONGAN' : 'PENDING');
                                 return (startOut + idx + 1) + '|' + (i.kodeTugas || '') + '|' + (fmt.formattedTLC || '') + '|' + (fmt.ruteName || '') + '|' +
                                     (i.jamBerangkat || '') + '|' + effH + '|' + (i.jamSampaiAktual || '') + '|' +
                                     (i.totalAwb || '') + '|' + (i.statusSla || '') + '|' + (i.vendor || '') + '|' + (i.platNomor || '') + '|' +
                                     (i.driver1 || '') + '|' + (i.driverPhone || '') + '|' + (i.driver2 || '') + '|' + (i.driver2Phone || '') + '|' +
-                                    hasPhotoFlag + '|' + (i.lokasiSampai || '');
+                                    hasPhotoFlag + '|' + (i.lokasiSampai || '') + '|' + retFlag;
                             }
                         );
                     }
@@ -3121,6 +3241,8 @@
             if (fRute) fRute.value = '';
             var fStat = document.getElementById('filter-sla-status');
             if (fStat) fStat.value = '';
+            var fRetStat = document.getElementById('filter-sla-return-status');
+            if (fRetStat) fRetStat.value = '';
             var fSrch = document.getElementById('filter-sla-search');
             if (fSrch) fSrch.value = '';
             window._currentVendorFilter = 'ALL';
@@ -3431,25 +3553,193 @@
                 }
             };
 
+            function getReturnedOriginAndActivePlats() {
+                var retList = window._rawSLAReturn || (typeof JNTFirebaseService !== 'undefined' ? JNTFirebaseService.getLocalStore('sla_return') : []) || [];
+                var returnedOrigins = new Set();
+                var returnedCodes = new Set();
+                var activeReturnPlats = new Set();
+
+                retList.forEach(function (r) {
+                    if (!r) return;
+                    var asal = String(r.kodeTugasAsal || r.kodeAsal || r.id || '').trim().toUpperCase();
+                    var rk = String(r.kodeTugasBalikan || r.kodeBalikan || r.kodeTugas || '').trim().toUpperCase();
+                    if (asal) returnedOrigins.add(asal);
+                    if (rk) returnedCodes.add(rk);
+
+                    var rawArr = r.jamSampaiJKT999 || r.jamSampaiAktual || '';
+                    var hasArr = Boolean(rawArr && !/^(kosong|belum|nihil|onroad|on\s*road|-|—|null|undefined|n\/a)$/i.test(String(rawArr).trim()));
+                    var stBal = String(r.statusBalikan || '').toUpperCase().trim();
+                    var stPerj = String(r.statusPerjalanan || '').toUpperCase().trim();
+                    var isActive = !(hasArr || stBal === 'SUDAH SELESAI' || stPerj === 'COMPLETED');
+                    if (isActive && r.platNomor) {
+                        activeReturnPlats.add(String(r.platNomor).replace(/\s+/g, '').toUpperCase());
+                    }
+                });
+                return { returnedOrigins: returnedOrigins, returnedCodes: returnedCodes, activeReturnPlats: activeReturnPlats };
+            }
+
+            function getEligibleOutboundForReturn(vendorFilterKey) {
+                var outRaw = window._rawSLAOutbound || [];
+                var sets = getReturnedOriginAndActivePlats();
+                return outRaw.filter(function (o) {
+                    if (!o || !o.kodeTugas) return false;
+                    if (vendorFilterKey && vendorFilterKey !== 'ALL' && !isVendorMatch(o.vendor, vendorFilterKey)) return false;
+                    if (o.noReturn || String(o.returnStatus || '').toUpperCase() === 'KOSONGAN') return false;
+                    var kUpper = String(o.kodeTugas).trim().toUpperCase();
+                    if (sets.returnedOrigins.has(kUpper) || sets.returnedCodes.has(kUpper)) return false;
+                    var pUpper = String(o.platNomor || '').replace(/\s+/g, '').toUpperCase();
+                    if (pUpper && sets.activeReturnPlats.has(pUpper)) return false;
+                    return true;
+                });
+            }
+
+            window.toggleOutboundKosongan = async function (kodeTugas, markAsKosongan) {
+                if (!kodeTugas) return;
+                var msg = markAsKosongan
+                    ? ('Tandai armada ' + kodeTugas + ' sebagai KOSONGAN (Tidak Ada Balikan)?\nArmada ini tidak akan muncul lagi di daftar input balikan.')
+                    : ('Batalkan status KOSONGAN pada armada ' + kodeTugas + '?\nArmada akan muncul kembali di daftar input balikan.');
+                if (!confirm(msg)) return;
+                try {
+                    await JNTFirebaseService.markOutboundReturnStatus(kodeTugas, Boolean(markAsKosongan));
+                    window._rawSLAOutbound = JNTFirebaseService.getLocalStore('sla_outbound') || [];
+                    renderVendorTabs();
+                    renderFilteredSLATables(true);
+                    if (window.showToastNotification) {
+                        window.showToastNotification(
+                            markAsKosongan ? '⚪ DITANDAI KOSONGAN' : '🔄 SIAP INPUT BALIKAN',
+                            markAsKosongan
+                                ? ('Armada ' + kodeTugas + ' ditandai Kosongan (Tidak Ada Balikan).')
+                                : ('Status Kosongan armada ' + kodeTugas + ' dibatalkan.'),
+                            'info'
+                        );
+                    }
+                } catch (err) {
+                    alert(err.message || 'Gagal memperbarui status balikan.');
+                }
+            };
+
+            window.jumpToReturnTrip = function (kodeBalikan) {
+                if (!kodeBalikan) return;
+                var searchEl = document.getElementById('filter-sla-search');
+                if (searchEl) searchEl.value = kodeBalikan;
+                switchSlaTab('return');
+            };
+
+            function populateEligibleReturnOriginDropdown(vendorFilterKey) {
+                var sel = document.getElementById('sla-ret-origin-select');
+                var hint = document.getElementById('sla-ret-eligible-hint');
+                if (!sel) return;
+                var eligible = getEligibleOutboundForReturn(vendorFilterKey);
+                sel.innerHTML = '<option value="">-- Pilih dari armada berangkat yang belum balikan (atau ketik manual) --</option>';
+                eligible.forEach(function (o) {
+                    var fmt = formatRuteAndTLC(o);
+                    var opt = document.createElement('option');
+                    opt.value = o.kodeTugas;
+                    opt.textContent = o.kodeTugas + ' • ' + (o.platNomor || '-') + ' (' + (fmt.formattedTLC || o.trip || '-') + ')';
+                    sel.appendChild(opt);
+                });
+                if (hint) {
+                    hint.textContent = eligible.length > 0
+                        ? ('✅ ' + eligible.length + ' armada siap diinput balikan (armada yang sudah diinput balikan otomatis disembunyikan).')
+                        : 'ℹ️ Semua armada berangkat vendor ini sudah diinput balikannya (atau input kode balikan mandiri baru).';
+                }
+            }
+
+            function updateReturnDuplicateWarningUI(kodeBalikan, kodeAsal, platNomor) {
+                var warnEl = document.getElementById('sla-ret-dup-warning');
+                var submitBtn = document.getElementById('btn-submit-add-return');
+                if (typeof JNTFirebaseService === 'undefined' || typeof JNTFirebaseService.checkDuplicateReturnTrip !== 'function') {
+                    if (warnEl) warnEl.classList.add('hidden');
+                    if (submitBtn) submitBtn.disabled = false;
+                    return { isDuplicate: false };
+                }
+                var res = JNTFirebaseService.checkDuplicateReturnTrip({
+                    kodeBalikan: kodeBalikan,
+                    kodeAsal: kodeAsal,
+                    platNomor: platNomor
+                });
+                if (warnEl) {
+                    if (res.isDuplicate) {
+                        warnEl.textContent = '⛔ ' + res.reason;
+                        warnEl.classList.remove('hidden');
+                    } else {
+                        warnEl.textContent = '';
+                        warnEl.classList.add('hidden');
+                    }
+                }
+                if (submitBtn) {
+                    submitBtn.disabled = Boolean(res.isDuplicate);
+                    submitBtn.style.opacity = res.isDuplicate ? '0.5' : '';
+                    submitBtn.style.cursor = res.isDuplicate ? 'not-allowed' : '';
+                }
+                return res;
+            }
+
+            window.onSLAReturnOriginSelectChange = function (kodeAsalSelected) {
+                var hiddenAsal = document.getElementById('sla-ret-kode-asal-hidden');
+                if (hiddenAsal) hiddenAsal.value = kodeAsalSelected || '';
+                if (!kodeAsalSelected) {
+                    updateReturnDuplicateWarningUI(
+                        document.getElementById('sla-ret-kode-balikan')?.value || '',
+                        '',
+                        document.getElementById('sla-ret-plat')?.value || ''
+                    );
+                    return;
+                }
+                var outRaw = window._rawSLAOutbound || [];
+                var item = outRaw.find(function (x) { return x.kodeTugas === kodeAsalSelected; });
+                if (!item) return;
+
+                var kodeEl = document.getElementById('sla-ret-kode-balikan');
+                if (kodeEl) kodeEl.value = item.kodeTugas + '-RET';
+
+                var platEl = document.getElementById('sla-ret-plat');
+                if (platEl && item.platNomor) platEl.value = item.platNomor;
+
+                var tripEl = document.getElementById('sla-ret-trip');
+                if (tripEl) {
+                    var fmt = formatRuteAndTLC(item);
+                    var rawBase = String(item.trip || item.namaRute || '').replace(/^BALIKAN\s+/i, '').trim();
+                    tripEl.value = rawBase || (fmt.cityCode && fmt.fleetType ? (fmt.cityCode + ' ' + fmt.fleetType) : 'Gateway → JKT999');
+                }
+
+                var d1El = document.getElementById('sla-ret-driver');
+                if (d1El && item.driver1) d1El.value = item.driver1;
+                var d1pEl = document.getElementById('sla-ret-driver-phone');
+                if (d1pEl && item.driverPhone) d1pEl.value = item.driverPhone;
+                var d2El = document.getElementById('sla-ret-driver2');
+                if (d2El) d2El.value = item.driver2 || '';
+                var d2pEl = document.getElementById('sla-ret-driver2-phone');
+                if (d2pEl) d2pEl.value = item.driver2Phone || '';
+
+                updateReturnDuplicateWarningUI(
+                    kodeEl ? kodeEl.value.trim() : '',
+                    kodeAsalSelected,
+                    platEl ? platEl.value.trim() : ''
+                );
+            };
+
             window.onSLAReturnCodeOrPlatInput = function () {
                 var kodeBalikan = (document.getElementById('sla-ret-kode-balikan') ? document.getElementById('sla-ret-kode-balikan').value.trim() : '');
                 var plat = (document.getElementById('sla-ret-plat') ? document.getElementById('sla-ret-plat').value.trim() : '');
+                var hiddenAsalVal = (document.getElementById('sla-ret-kode-asal-hidden') ? document.getElementById('sla-ret-kode-asal-hidden').value.trim() : '');
                 var searchKode = kodeBalikan.toUpperCase().includes('-RET') ? kodeBalikan.split(/-RET/i)[0].trim() : kodeBalikan;
 
-                var outRaw = window._rawSLAOutbound || [];
-                var incList = (typeof JNTFirebaseService !== 'undefined') ? (JNTFirebaseService.getLocalStore('incoming') || []) : [];
+                // Hanya auto-fill dari armada keberangkatan yang BELUM memiliki balikan
+                var eligibleOut = getEligibleOutboundForReturn(window._currentVendorFilter || 'ALL');
                 var item = null;
                 if (searchKode) {
-                    item = outRaw.find(function (x) { return x.kodeTugas === searchKode; }) ||
-                        incList.find(function (x) { return x.kodeTugas === searchKode; });
+                    item = eligibleOut.find(function (x) { return String(x.kodeTugas || '').toUpperCase() === searchKode.toUpperCase(); });
                 }
                 if (!item && plat) {
                     var cleanPlat = plat.replace(/\s+/g, '').toUpperCase();
-                    item = outRaw.find(function (x) { return x.platNomor && x.platNomor.replace(/\s+/g, '').toUpperCase() === cleanPlat; }) ||
-                        incList.find(function (x) { return x.platNomor && x.platNomor.replace(/\s+/g, '').toUpperCase() === cleanPlat; });
+                    item = eligibleOut.find(function (x) { return x.platNomor && x.platNomor.replace(/\s+/g, '').toUpperCase() === cleanPlat; });
                 }
 
                 if (item) {
+                    var hiddenAsalEl = document.getElementById('sla-ret-kode-asal-hidden');
+                    if (hiddenAsalEl && !hiddenAsalEl.value) hiddenAsalEl.value = item.kodeTugas;
+
                     var platEl = document.getElementById('sla-ret-plat');
                     if (platEl && !platEl.value && item.platNomor) platEl.value = item.platNomor;
 
@@ -3470,6 +3760,9 @@
                     var d2pEl = document.getElementById('sla-ret-driver2-phone');
                     if (d2pEl && !d2pEl.value && item.driver2Phone) d2pEl.value = item.driver2Phone;
                 }
+
+                var candidateAsal = hiddenAsalVal || (kodeBalikan.toUpperCase().includes('-RET') ? searchKode : (item ? item.kodeTugas : ''));
+                updateReturnDuplicateWarningUI(kodeBalikan, candidateAsal, plat);
             };
 
             function populateReturnTripDatalist() {
@@ -3506,6 +3799,10 @@
 
                 var formRet = document.getElementById('form-add-sla-return');
                 if (formRet) formRet.reset();
+                var hiddenAsalEl = document.getElementById('sla-ret-kode-asal-hidden');
+                if (hiddenAsalEl) hiddenAsalEl.value = '';
+                populateEligibleReturnOriginDropdown(cur);
+                updateReturnDuplicateWarningUI('', '', '');
 
                 var labelEl = document.getElementById('sla-ret-vendor-label');
                 if (labelEl) labelEl.textContent = cur + ' \u2014 ' + vObj.fullName;
@@ -3883,6 +4180,17 @@
                     catatanEl.value = item.catatanSampai || item.alasan || '';
                 }
 
+                // Status Balikan (Ada Balikan / Kosongan)
+                var retStatusSel = document.getElementById('sla-out-return-status');
+                if (retStatusSel) {
+                    var kUpModal = String(kodeTugas || '').trim().toUpperCase();
+                    var alreadyHasRet = Boolean(window._slaReturnByAsalMap && window._slaReturnByAsalMap.has(kUpModal));
+                    var isKosModal = !alreadyHasRet && Boolean(item.noReturn || String(item.returnStatus || '').toUpperCase() === 'KOSONGAN');
+                    retStatusSel.value = isKosModal ? 'KOSONGAN' : 'ADA_BALIKAN';
+                    retStatusSel.disabled = alreadyHasRet;
+                    retStatusSel.title = alreadyHasRet ? 'Armada ini sudah memiliki data balikan tercatat.' : '';
+                }
+
                 // Foto Bukti Sampai
                 _selectedSLABuktiFoto = null;
                 _existingSLABuktiFotoUrl = item.fotoSampai || '';
@@ -4195,6 +4503,12 @@
                     if (photoUrl) slaPayload.fotoSampai = photoUrl;
                     if (catatan) slaPayload.alasan = catatan;
 
+                    var retStatusSelEl = document.getElementById('sla-out-return-status');
+                    var selectedRetStatus = retStatusSelEl ? retStatusSelEl.value : 'ADA_BALIKAN';
+                    var isKosonganChoice = (!retStatusSelEl || !retStatusSelEl.disabled) && selectedRetStatus === 'KOSONGAN';
+                    slaPayload.returnStatus = isKosonganChoice ? 'KOSONGAN' : '';
+                    slaPayload.noReturn = isKosonganChoice;
+
                     await JNTFirebaseService.saveSLAOutbound(kodeTugas, slaPayload);
 
                     // Sinkronisasi status perjalanan & foto sampai ke incoming & monitoring_4h
@@ -4202,7 +4516,9 @@
                         jamSampaiAktual: jamSampaiAktualStr,
                         statusPerjalanan: 'COMPLETED',
                         inputBy: operatorName,
-                        lokasiSampai: lokasiSampai
+                        lokasiSampai: lokasiSampai,
+                        returnStatus: slaPayload.returnStatus,
+                        noReturn: slaPayload.noReturn
                     };
                     if (photoUrl) tripMeta.fotoSampai = photoUrl;
                     if (catatan) tripMeta.catatanSampai = catatan;
@@ -4273,22 +4589,30 @@
                     return;
                 }
 
-                // Resolve optional origin trip if matching kode or plat exists
-                var kodeAsal = kodeBalikan.toUpperCase().includes('-RET') ? kodeBalikan.split(/-RET/i)[0].trim() : '';
-                var outRaw = window._rawSLAOutbound || [];
-                var incList = (typeof JNTFirebaseService !== 'undefined') ? (JNTFirebaseService.getLocalStore('incoming') || []) : [];
+                // Resolve origin trip ONLY from outbound trips that do NOT yet have a return entry
+                var explicitAsal = raw('sla-ret-kode-asal-hidden');
+                var kodeAsal = explicitAsal || (kodeBalikan.toUpperCase().includes('-RET') ? kodeBalikan.split(/-RET/i)[0].trim() : '');
+                var eligibleOut = getEligibleOutboundForReturn(window._currentVendorFilter || 'ALL');
                 var matchedOrigin = null;
                 if (kodeAsal) {
-                    matchedOrigin = outRaw.find(function (x) { return x.kodeTugas === kodeAsal; }) ||
-                        incList.find(function (x) { return x.kodeTugas === kodeAsal; });
+                    matchedOrigin = eligibleOut.find(function (x) { return String(x.kodeTugas || '').toUpperCase() === kodeAsal.toUpperCase(); });
                 }
                 if (!matchedOrigin) {
                     var cleanPlat = platNomor.replace(/\s+/g, '').toUpperCase();
-                    matchedOrigin = outRaw.find(function (x) { return (x.kodeTugas === kodeBalikan) || (x.platNomor && x.platNomor.replace(/\s+/g, '').toUpperCase() === cleanPlat); }) ||
-                        incList.find(function (x) { return (x.kodeTugas === kodeBalikan) || (x.platNomor && x.platNomor.replace(/\s+/g, '').toUpperCase() === cleanPlat); });
+                    matchedOrigin = eligibleOut.find(function (x) {
+                        return String(x.kodeTugas || '').toUpperCase() === kodeBalikan.toUpperCase()
+                            || (x.platNomor && x.platNomor.replace(/\s+/g, '').toUpperCase() === cleanPlat);
+                    });
                 }
                 if (!kodeAsal) {
                     kodeAsal = (matchedOrigin && matchedOrigin.kodeTugas) ? matchedOrigin.kodeTugas : kodeBalikan;
+                }
+
+                // Cek Anti-Double-Input (Kode Balikan, Kode Asal, maupun Plat Nomor yang masih aktif balikan)
+                var dupRes = updateReturnDuplicateWarningUI(kodeBalikan, kodeAsal, platNomor);
+                if (dupRes && dupRes.isDuplicate) {
+                    alert('⛔ ' + dupRes.reason);
+                    return;
                 }
 
                 var targetHours = null;
@@ -4331,8 +4655,14 @@
                 var inputBy = sessionStorage.getItem('jnt_active_username') || 'Operator';
                 var cleanFallbackTrip = matchedOrigin ? String(matchedOrigin.trip || matchedOrigin.namaRute || '').replace(/^BALIKAN\s+/i, '').trim() : '';
 
+                var submitRetBtn = document.getElementById('btn-submit-add-return');
+                if (submitRetBtn) {
+                    if (submitRetBtn.disabled) return;
+                    submitRetBtn.disabled = true;
+                }
                 try {
                     await JNTFirebaseService.saveSLAReturn(kodeAsal, {
+                        _isNewReturn: true,
                         kodeTugas: kodeBalikan,
                         kodeTugasBalikan: kodeBalikan,
                         kodeTugasAsal: kodeAsal,
@@ -4381,6 +4711,12 @@
                     }
                 } catch (err) {
                     alert('Gagal menyimpan balikan: ' + (err.message || err));
+                } finally {
+                    if (submitRetBtn) {
+                        submitRetBtn.disabled = false;
+                        submitRetBtn.style.opacity = '';
+                        submitRetBtn.style.cursor = '';
+                    }
                 }
             });
 
@@ -4604,7 +4940,7 @@
                             `"${i.alasan || '-'}"`,
                             `"${d1}"`,
                             `"${d2}"`,
-                            `"YES"`,
+                            `"${(window._slaReturnByAsalMap && window._slaReturnByAsalMap.has(String(i.kodeTugas || '').trim().toUpperCase())) ? 'ADA BALIKAN' : ((i.noReturn || String(i.returnStatus || '').toUpperCase() === 'KOSONGAN') ? 'KOSONGAN' : 'BELUM BALIKAN')}"`,
                             `"${(typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveRoundtripSLAHours) ? JNTFirebaseService.resolveEffectiveRoundtripSLAHours(i) : (i.targetSLAPP || (targetHours * 2))}"`,
                             `"${lateMin > 0 ? 'LATE PP' : 'ON TIME PP'}"`,
                             `"${lateStr}"`,

@@ -1,11 +1,25 @@
-
-# Private credentials
+# Private credentials (NEVER commit to Git!)
+*firebase-adminsdk*
 *-firebase-adminsdk-*.json
 *service-account*.json
+*serviceAccount*.json
+*.pem
+*.key
 .env
 .env.*
 !.env.example
 
-# Local development
+# Archives & temporary backups
+*.zip
+*.rar
+*.7z
+*.bak
+
+# Local development & OS artifacts
 node_modules/
 .idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

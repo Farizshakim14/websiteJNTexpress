@@ -100,6 +100,12 @@ service cloud.firestore {
       return isManagementOrSpv();
     }
 
+    // STAFF_VEHICLE_DISPATCH diizinkan menghapus SLA Vendor & Monitoring 4 Jam (trip operasional),
+    // namun tetap tidak dapat menghapus Trouble/Shift/Master/Users.
+    function canDeleteTripOperational() {
+      return isManagementOrSpv() || userRole() == 'STAFF_VEHICLE_DISPATCH';
+    }
+
     function canWriteMasterData() {
       return isManagementOrSpv();
     }
@@ -170,39 +176,43 @@ service cloud.firestore {
 
     match /incoming/{kodeTugas} {
       allow read: if isInternalReader() || isOwnVendorDoc(resource.data);
-      allow create, update: if isInternalOperationalWriter();
-      allow delete: if canDeleteOperational();
+      allow create: if isInternalOperationalWriter() || isOwnVendorDoc(request.resource.data);
+      allow update: if isInternalOperationalWriter() || (isOwnVendorDoc(resource.data) && isOwnVendorDoc(request.resource.data));
+      allow delete: if canDeleteTripOperational();
     }
 
     match /sla_outbound/{kodeTugas} {
       allow read: if isInternalReader() || isOwnVendorDoc(resource.data);
-      allow create, update: if isInternalOperationalWriter();
-      allow delete: if canDeleteOperational();
+      allow create: if isInternalOperationalWriter() || isOwnVendorDoc(request.resource.data);
+      allow update: if isInternalOperationalWriter() || (isOwnVendorDoc(resource.data) && isOwnVendorDoc(request.resource.data));
+      allow delete: if canDeleteTripOperational();
     }
 
     match /sla_return/{kodeTugas} {
       allow read: if isInternalReader() || isOwnVendorDoc(resource.data);
-      allow create, update: if isInternalOperationalWriter();
-      allow delete: if canDeleteOperational();
+      allow create: if isInternalOperationalWriter() || isOwnVendorDoc(request.resource.data);
+      allow update: if isInternalOperationalWriter() || (isOwnVendorDoc(resource.data) && isOwnVendorDoc(request.resource.data));
+      allow delete: if canDeleteTripOperational();
     }
 
     match /sla_roundtrip/{kodeTugas} {
       allow read: if isInternalReader() || isOwnVendorDoc(resource.data);
-      allow create, update: if isInternalOperationalWriter();
-      allow delete: if canDeleteOperational();
+      allow create: if isInternalOperationalWriter() || isOwnVendorDoc(request.resource.data);
+      allow update: if isInternalOperationalWriter() || (isOwnVendorDoc(resource.data) && isOwnVendorDoc(request.resource.data));
+      allow delete: if canDeleteTripOperational();
     }
 
     match /monitoring_4h/{kodeTugas} {
       allow read: if isInternalReader() || isOwnVendorDoc(resource.data);
-      allow create: if isInternalOperationalWriter();
-      allow update: if isInternalOperationalWriter() || isValidVendorMonitoringUpdate();
-      allow delete: if canDeleteOperational();
+      allow create: if isInternalOperationalWriter() || isOwnVendorDoc(request.resource.data);
+      allow update: if isInternalOperationalWriter() || isValidVendorMonitoringUpdate() || (isOwnVendorDoc(resource.data) && isOwnVendorDoc(request.resource.data));
+      allow delete: if canDeleteTripOperational();
     }
 
     match /troubles/{incidentId} {
       allow read: if isInternalReader() || isOwnVendorDoc(resource.data);
       allow create: if isInternalOperationalWriter() || isOwnVendorDoc(request.resource.data);
-      allow update: if isInternalOperationalWriter();
+      allow update: if isInternalOperationalWriter() || (isOwnVendorDoc(resource.data) && isOwnVendorDoc(request.resource.data));
       allow delete: if canDeleteOperational();
     }
 

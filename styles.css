@@ -864,9 +864,16 @@ body.login-page .app-container {
     margin-bottom: 12px;
 }
 
+.login-modal-body .help-title {
+    font-size: 15px;
+    font-weight: 800;
+    color: #0F172A;
+    margin: 0 0 6px 0;
+}
+
 .help-desc {
     font-size: 13px;
-    color: #64748B;
+    color: #475569;
     line-height: 1.6;
     margin-bottom: 20px;
 }
@@ -894,6 +901,92 @@ body.login-page .app-container {
 .help-contact-item svg {
     color: var(--primary-red);
     flex-shrink: 0;
+}
+
+.login-modal-box .help-form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    color: #334155;
+    margin-bottom: 6px;
+}
+
+.login-modal-box .help-reset-input {
+    width: 100%;
+    background: #F8FAFC;
+    color: #0F172A;
+    border: 1px solid #CBD5E1;
+}
+
+.login-modal-box .help-reset-input::placeholder {
+    color: #64748B;
+}
+
+/* Dark theme: Login Help / Forgot Password Modal (kontras tinggi, tidak nyaru) */
+:is(html, body).dark-body-theme .login-modal-overlay {
+    background: rgba(2, 6, 23, 0.72) !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-box {
+    background: #121824 !important;
+    border: 1px solid #2A3B52 !important;
+    box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.75) !important;
+    color: #E2E8F0 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-header {
+    background: #172030 !important;
+    border-bottom-color: #2A3B52 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-title {
+    color: #F8FAFC !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-close {
+    color: #94A3B8 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-close:hover {
+    color: #FFFFFF !important;
+    background-color: rgba(148, 163, 184, 0.16) !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-body .help-title {
+    color: #F8FAFC !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-body .help-desc {
+    color: #CBD5E1 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-body .help-contact-row {
+    background: #172030 !important;
+    border-color: #2A3B52 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-body .help-contact-item,
+:is(html, body).dark-body-theme .login-modal-body .help-contact-item span {
+    color: #E2E8F0 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-box .help-form-label {
+    color: #CBD5E1 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-box .help-reset-input {
+    background: #0F172A !important;
+    color: #F8FAFC !important;
+    border: 1px solid #334155 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-box .help-reset-input::placeholder {
+    color: #94A3B8 !important;
+}
+
+:is(html, body).dark-body-theme .login-modal-box .help-reset-input:focus {
+    border-color: #EF4444 !important;
+    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2) !important;
 }
 
 /* Base container sizing */
@@ -2456,6 +2549,8 @@ body,
     border-bottom: 1px solid #E2E8F0;
     padding-bottom: 2px;
     overflow-x: auto;
+    overflow-y: hidden;
+    flex-shrink: 0;
 }
 
 .settings-tab-item {
@@ -4903,6 +4998,50 @@ body.dark-body-theme .audit-table tbody tr:hover {
     background-color: rgba(30, 42, 60, 0.5) !important;
 }
 
+/* Dark theme: Audit Trail MODUL badges (kontras tinggi, tidak nyaru) */
+:is(html, body).dark-body-theme #section-audit-trail .audit-badge,
+:is(html, body).dark-body-theme .audit-table .audit-badge {
+    background: rgba(148, 163, 184, 0.16) !important;
+    color: #E2E8F0 !important;
+    border: 1px solid rgba(148, 163, 184, 0.36) !important;
+    white-space: nowrap;
+}
+
+:is(html, body).dark-body-theme #section-audit-trail .audit-badge.monitoring,
+:is(html, body).dark-body-theme .audit-table .audit-badge.monitoring {
+    background: rgba(245, 158, 11, 0.16) !important;
+    color: #FBBF24 !important;
+    border: 1px solid rgba(251, 191, 36, 0.45) !important;
+}
+
+:is(html, body).dark-body-theme #section-audit-trail .audit-badge.sla,
+:is(html, body).dark-body-theme .audit-table .audit-badge.sla {
+    background: rgba(34, 197, 94, 0.16) !important;
+    color: #4ADE80 !important;
+    border: 1px solid rgba(74, 222, 128, 0.45) !important;
+}
+
+:is(html, body).dark-body-theme #section-audit-trail .audit-badge.trouble,
+:is(html, body).dark-body-theme .audit-table .audit-badge.trouble {
+    background: rgba(239, 68, 68, 0.18) !important;
+    color: #FCA5A5 !important;
+    border: 1px solid rgba(248, 113, 113, 0.48) !important;
+}
+
+:is(html, body).dark-body-theme #section-audit-trail .audit-badge.shift,
+:is(html, body).dark-body-theme .audit-table .audit-badge.shift {
+    background: rgba(168, 85, 247, 0.18) !important;
+    color: #D8B4FE !important;
+    border: 1px solid rgba(192, 132, 252, 0.48) !important;
+}
+
+:is(html, body).dark-body-theme #section-audit-trail .audit-badge.master,
+:is(html, body).dark-body-theme .audit-table .audit-badge.master {
+    background: rgba(56, 189, 248, 0.16) !important;
+    color: #7DD3FC !important;
+    border: 1px solid rgba(56, 189, 248, 0.45) !important;
+}
+
 /* Dark theme: pagination footer */
 body.dark-body-theme #section-shift-history>div:last-child {
     border-top-color: #1E2A3C !important;
@@ -7086,11 +7225,15 @@ button:active:not(:disabled),
    ========================================================================== */
 .report-tab-nav {
     display: flex;
+    align-items: center;
+    flex-shrink: 0;
     gap: 8px;
     border-bottom: 2px solid #E2E8F0;
-    margin-bottom: 20px;
+    margin-bottom: 8px;
     overflow-x: auto;
+    overflow-y: hidden;
     padding-bottom: 4px;
+    scrollbar-width: thin;
 }
 
 .btn-tab-report {
@@ -7201,8 +7344,24 @@ button:active:not(:disabled),
     color: #F1F5F9;
 }
 
+:is(html, body).dark-body-theme .report-tab-nav {
+    border-bottom-color: #1E293B;
+}
+
 :is(html, body).dark-body-theme .btn-tab-report {
     color: #94A3B8;
+}
+
+:is(html, body).dark-body-theme .btn-tab-report .tab-badge-count {
+    background: rgba(227, 6, 19, 0.2);
+    color: #FCA5A5;
+    border: 1px solid rgba(248, 113, 113, 0.35);
+}
+
+:is(html, body).dark-body-theme .btn-tab-report.active .tab-badge-count {
+    background: #E30613;
+    color: #FFFFFF;
+    border-color: #E30613;
 }
 
 :is(html, body).dark-body-theme .btn-tab-report:hover {
@@ -12091,6 +12250,18 @@ button:active:not(:disabled),
     color: #FFFFFF !important;
 }
 
+:is(html, body).dark-body-theme .rsla-stat-pill {
+    background: rgba(59, 130, 246, 0.18) !important;
+    border-color: rgba(96, 165, 250, 0.45) !important;
+    color: #93C5FD !important;
+}
+
+:is(html, body).dark-body-theme .rsla-stat-pill.custom {
+    background: rgba(245, 158, 11, 0.18) !important;
+    border-color: rgba(251, 191, 36, 0.48) !important;
+    color: #FCD34D !important;
+}
+
 :is(html, body).dark-body-theme .btn-rsla-outline.warn {
     background: rgba(245, 158, 11, 0.14) !important;
     border-color: rgba(251, 191, 36, 0.4) !important;
@@ -12131,6 +12302,273 @@ button:active:not(:disabled),
     background: rgba(5, 150, 105, 0.2) !important;
     border-color: rgba(52, 211, 153, 0.4) !important;
     color: #6EE7B7 !important;
+}
+
+/* Effective Date Tag & Confirmation Modal for Route SLA Settings */
+.rsla-eff-stack {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+
+.rsla-eff-date-tag {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: #EFF6FF;
+    color: #1D4ED8;
+    border: 1px solid #BFDBFE;
+    white-space: nowrap;
+}
+
+:is(html, body).dark-body-theme .rsla-eff-date-tag {
+    background: rgba(56, 189, 248, 0.14) !important;
+    color: #7DD3FC !important;
+    border-color: rgba(56, 189, 248, 0.36) !important;
+}
+
+.rsla-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.62);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    z-index: 9500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+}
+
+.rsla-modal-overlay.hidden {
+    display: none !important;
+}
+
+.rsla-modal-box {
+    width: 100%;
+    max-width: 470px;
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 16px;
+    box-shadow: 0 24px 60px -12px rgba(15, 23, 42, 0.35);
+    overflow: hidden;
+    color: #0F172A;
+}
+
+.rsla-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 20px;
+    border-bottom: 1px solid #E2E8F0;
+    background: #F8FAFC;
+}
+
+.rsla-modal-title-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.rsla-modal-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: rgba(227, 6, 19, 0.1);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    flex-shrink: 0;
+}
+
+.rsla-modal-header h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 800;
+    color: #0F172A;
+}
+
+.rsla-modal-summary {
+    margin: 3px 0 0 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+}
+
+.rsla-modal-close {
+    background: transparent;
+    border: none;
+    color: #64748B;
+    font-size: 16px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 8px;
+}
+
+.rsla-modal-close:hover {
+    background: #E2E8F0;
+    color: #0F172A;
+}
+
+.rsla-modal-body {
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.rsla-modal-label {
+    font-size: 13px;
+    font-weight: 700;
+    color: #1E293B;
+}
+
+.rsla-date-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.rsla-modal-date-input {
+    flex: 1;
+    min-width: 170px;
+    padding: 10px 12px;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+    font-size: 13.5px;
+    font-weight: 700;
+    font-family: inherit;
+    background: #FFFFFF;
+    color: #0F172A;
+}
+
+.rsla-date-quick-btns {
+    display: flex;
+    gap: 6px;
+}
+
+.btn-rsla-quick {
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid #CBD5E1;
+    background: #F8FAFC;
+    color: #334155;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.btn-rsla-quick:hover {
+    background: #EFF6FF;
+    border-color: #93C5FD;
+    color: #1D4ED8;
+}
+
+.rsla-impact-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #334155;
+}
+
+.rsla-impact-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.rsla-impact-row.ok strong {
+    color: #15803D;
+}
+
+.rsla-impact-row.lock strong {
+    color: #B45309;
+}
+
+.rsla-modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 14px 20px;
+    border-top: 1px solid #E2E8F0;
+    background: #F8FAFC;
+}
+
+:is(html, body).dark-body-theme .rsla-modal-box {
+    background: #121824 !important;
+    border-color: #2A3B52 !important;
+    color: #E2E8F0 !important;
+}
+
+:is(html, body).dark-body-theme .rsla-modal-header,
+:is(html, body).dark-body-theme .rsla-modal-footer {
+    background: #172030 !important;
+    border-color: #2A3B52 !important;
+}
+
+:is(html, body).dark-body-theme .rsla-modal-header h3,
+:is(html, body).dark-body-theme .rsla-modal-label {
+    color: #F8FAFC !important;
+}
+
+:is(html, body).dark-body-theme .rsla-modal-summary {
+    color: #94A3B8 !important;
+}
+
+:is(html, body).dark-body-theme .rsla-modal-close {
+    color: #94A3B8 !important;
+}
+
+:is(html, body).dark-body-theme .rsla-modal-close:hover {
+    background: rgba(148, 163, 184, 0.16) !important;
+    color: #FFFFFF !important;
+}
+
+:is(html, body).dark-body-theme .rsla-modal-date-input {
+    background: #0F172A !important;
+    border-color: #334155 !important;
+    color: #F8FAFC !important;
+    color-scheme: dark;
+}
+
+:is(html, body).dark-body-theme .btn-rsla-quick {
+    background: #1E293B !important;
+    border-color: #334155 !important;
+    color: #E2E8F0 !important;
+}
+
+:is(html, body).dark-body-theme .btn-rsla-quick:hover {
+    background: rgba(56, 189, 248, 0.16) !important;
+    border-color: rgba(56, 189, 248, 0.45) !important;
+    color: #7DD3FC !important;
+}
+
+:is(html, body).dark-body-theme .rsla-impact-box {
+    background: #0F172A !important;
+    border-color: #2A3B52 !important;
+    color: #CBD5E1 !important;
+}
+
+:is(html, body).dark-body-theme .rsla-impact-row.ok strong {
+    color: #4ADE80 !important;
+}
+
+:is(html, body).dark-body-theme .rsla-impact-row.lock strong {
+    color: #FCD34D !important;
 }
 
 
@@ -12480,23 +12918,17 @@ button:active:not(:disabled),
     display: none !important;
 }
 
-/* VENDOR: Hide Shift Management, User Management, Master Data, Route SLA Settings Card, Excel Upload, SLA Edit/Delete, Monitoring Finish/Delete, Trouble Delete */
+/* VENDOR: Bisa input keberangkatan/balikan & update per 4 jam (milik vendor sendiri), TIDAK bisa hapus SLA/Monitoring/Trouble, Shift, Users, Master, Route SLA Settings, Upload Excel */
 html[data-jnt-role="VENDOR"] .sidebar-nav li.nav-item:has(> a[href="shift-management.html"]),
 html[data-jnt-role="VENDOR"] .sidebar-nav li.nav-item:has(> a[href="users.html"]),
 html[data-jnt-role="VENDOR"] .sidebar-nav li.nav-item:has(> a[href="master.html"]),
 html[data-jnt-role="VENDOR"] #card-route-sla-settings,
 html[data-jnt-role="VENDOR"] .route-sla-settings-card,
-html[data-jnt-role="VENDOR"] #btn-input-keberangkatan,
-html[data-jnt-role="VENDOR"] #btn-update-sla-outbound,
-html[data-jnt-role="VENDOR"] #btn-input-balikan,
-html[data-jnt-role="VENDOR"] #btn-update-sla-return,
 html[data-jnt-role="VENDOR"] #btn-bulk-del-outbound,
 html[data-jnt-role="VENDOR"] #btn-bulk-del-return,
-html[data-jnt-role="VENDOR"] .btn-sla-action.btn-edit,
 html[data-jnt-role="VENDOR"] .btn-sla-action.btn-delete,
 html[data-jnt-role="VENDOR"] #btn-bulk-del-mon,
 html[data-jnt-role="VENDOR"] .btn-icon-delete-sq,
-html[data-jnt-role="VENDOR"] .btn-finish-action,
 html[data-jnt-role="VENDOR"] #btn-delete-incident,
 html[data-jnt-role="VENDOR"] .btn-delete-trouble-row,
 html[data-jnt-role="VENDOR"] #btn-open-import-tab,
@@ -12519,6 +12951,7 @@ html[data-jnt-role="FINANCE"] #btn-bulk-del-outbound,
 html[data-jnt-role="FINANCE"] #btn-bulk-del-return,
 html[data-jnt-role="FINANCE"] .btn-sla-action.btn-edit,
 html[data-jnt-role="FINANCE"] .btn-sla-action.btn-delete,
+html[data-jnt-role="FINANCE"] .btn-sla-kosongan,
 html[data-jnt-role="FINANCE"] #btn-open-checkin-modal,
 html[data-jnt-role="FINANCE"] #btn-add-monitoring,
 html[data-jnt-role="FINANCE"] #btn-bulk-del-mon,
@@ -12536,16 +12969,11 @@ html[data-jnt-role="FINANCE"] #tab-content-upload {
     display: none !important;
 }
 
-/* STAFF VEHICLE DISPATCH (No Users/Master/Route SLA Settings Card & No Delete on Operational Data) */
+/* STAFF VEHICLE DISPATCH: Bisa input & hapus SLA Vendor + Monitoring 4 Jam; sembunyikan Users, Master Data, Route SLA Settings Card, dan Hapus Trouble */
 html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] .sidebar-nav li.nav-item:has(> a[href="users.html"]),
 html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] .sidebar-nav li.nav-item:has(> a[href="master.html"]),
 html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] #card-route-sla-settings,
 html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] .route-sla-settings-card,
-html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] #btn-bulk-del-outbound,
-html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] #btn-bulk-del-return,
-html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] .btn-sla-action.btn-delete,
-html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] #btn-bulk-del-mon,
-html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] .btn-icon-delete-sq,
 html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] #btn-delete-incident,
 html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] .btn-delete-trouble-row {
     display: none !important;
@@ -12612,4 +13040,86 @@ html[data-jnt-role="STAFF_VEHICLE_DISPATCH"] .btn-delete-trouble-row {
 
 .sidebar-nav .nav-link-logout .nav-icon {
     color: currentColor;
+}
+
+/* ============================================================================
+   SLA VENDOR — BADGE STATUS BALIKAN (ADA BALIKAN / KOSONGAN / BELUM BALIKAN)
+   ============================================================================ */
+.sla-ret-status-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 800;
+    white-space: nowrap;
+    letter-spacing: 0.2px;
+    border: 1px solid transparent;
+    font-family: inherit;
+}
+
+.sla-ret-status-pill.has-return {
+    background: #EFF6FF;
+    color: #1D4ED8;
+    border-color: #BFDBFE;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.sla-ret-status-pill.has-return:hover {
+    background: #DBEAFE;
+    border-color: #60A5FA;
+}
+
+.sla-ret-status-pill.kosongan {
+    background: #FEF3C7;
+    color: #B45309;
+    border-color: #FCD34D;
+}
+
+.sla-ret-status-pill.pending {
+    background: #F1F5F9;
+    color: #64748B;
+    border-color: #CBD5E1;
+}
+
+:is(html, body).dark-body-theme .sla-ret-status-pill.has-return {
+    background: rgba(37, 99, 235, 0.2) !important;
+    color: #93C5FD !important;
+    border-color: rgba(96, 165, 250, 0.45) !important;
+}
+
+:is(html, body).dark-body-theme .sla-ret-status-pill.has-return:hover {
+    background: rgba(37, 99, 235, 0.34) !important;
+    color: #DBEAFE !important;
+}
+
+:is(html, body).dark-body-theme .sla-ret-status-pill.kosongan {
+    background: rgba(245, 158, 11, 0.18) !important;
+    color: #FCD34D !important;
+    border-color: rgba(251, 191, 36, 0.45) !important;
+}
+
+:is(html, body).dark-body-theme .sla-ret-status-pill.pending {
+    background: rgba(148, 163, 184, 0.14) !important;
+    color: #94A3B8 !important;
+    border-color: rgba(148, 163, 184, 0.28) !important;
+}
+
+.btn-sla-kosongan {
+    background: rgba(245, 158, 11, 0.12) !important;
+    border: 1px solid rgba(251, 191, 36, 0.38) !important;
+    color: #D97706 !important;
+}
+
+.btn-sla-kosongan:hover {
+    background: rgba(245, 158, 11, 0.24) !important;
+}
+
+.btn-sla-kosongan.is-active {
+    background: rgba(56, 189, 248, 0.16) !important;
+    border-color: rgba(56, 189, 248, 0.45) !important;
+    color: #38BDF8 !important;
 }

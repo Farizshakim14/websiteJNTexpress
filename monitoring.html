@@ -3774,6 +3774,39 @@
                 </td>`;
                 }
 
+                window.openMonitoringDriverWA = function (kodeTugas) {
+                    if (!kodeTugas) return;
+                    const item = rawMonitoringList.find(i => i.kodeTugas === kodeTugas || i.id === kodeTugas || i.kodeTugasBalikan === kodeTugas) || {};
+                    const incData = activeIncomingMap[kodeTugas] || {};
+                    const rawPhone = String(item.driverPhone || incData.driverPhone || item.driver2Phone || incData.driver2Phone || '').trim();
+                    let digits = rawPhone.replace(/\D/g, '');
+                    if (!digits) {
+                        const fromName = String(item.driver1 || incData.driver1 || '').match(/0\d{8,13}|\+?62\d{8,13}/);
+                        if (fromName) digits = fromName[0].replace(/\D/g, '');
+                    }
+                    if (!digits || digits.length < 8) {
+                        if (typeof window.showToastNotification === 'function') {
+                            window.showToastNotification('⚠️ NO. WA BELUM TERSEDIA', `Armada ${item.platNomor || kodeTugas} belum memiliki nomor HP/WhatsApp driver.`, 'warning');
+                        } else {
+                            alert(`Nomor WhatsApp driver untuk ${item.platNomor || kodeTugas} belum tersedia.`);
+                        }
+                        return;
+                    }
+                    if (digits.startsWith('0')) digits = '62' + digits.slice(1);
+                    else if (!digits.startsWith('62')) digits = '62' + digits;
+
+                    const driverName = String(item.driver1 || incData.driver1 || 'Driver').replace(/0\d{8,13}|\+?62\d{8,13}/g, '').trim() || 'Driver';
+                    const plat = item.platNomor || incData.platNomor || '-';
+                    const fmt = formatRuteAndTLC({ ...incData, ...item });
+                    const ruteStr = (fmt.formattedTLC && fmt.ruteName && fmt.formattedTLC !== fmt.ruteName)
+                        ? `${fmt.formattedTLC} (${fmt.ruteName})`
+                        : (fmt.formattedTLC || fmt.ruteName || item.trip || '-');
+                    const nextSlot = getNextPendingSlotKey(item) || 'terbaru';
+                    const tripTag = isReturnTrip(item) ? ' (Balikan → JKT999)' : '';
+                    const msg = `Halo Pak ${driverName},\n\nMohon update posisi terbaru armada *${plat}* (Kode: ${kodeTugas}${tripTag}) rute *${ruteStr}* untuk check-in Monitoring 4 Jam slot *${nextSlot} WIB*.\nApakah perjalanan lancar atau ada kendala di jalur? Terima kasih.\n\n— Tim Monitoring J&T Express`;
+                    window.open(`https://wa.me/${digits}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+                };
+
                 // ── Smart DOM diffing helper (cegah flickering dari countdown tick) ──
                 function _monSmartUpdate(tbody, pageData, startIdx) {
                     const existingRows = new Map();
@@ -3882,6 +3915,8 @@
                         const monPerms = (typeof window.jntGetRolePermissions === 'function')
                             ? window.jntGetRolePermissions()
                             : { canFinishMonitoring: true, canDeleteOperational: true };
+                        const waBtnHtml = `<button type="button" class="btn-wa-driver" onclick="window.openMonitoringDriverWA('${safeKodeJs}')" title="Kirim Reminder Check-in 4 Jam via WhatsApp ke Driver"
+                            style="background:rgba(34,197,94,0.16);border:1px solid rgba(74,222,128,0.45);color:#22C55E;border-radius:6px;padding:5px 8px;font-size:11px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;">💬 WA</button>`;
                         const finishBtnHtml = monPerms.canFinishMonitoring
                             ? `<button class="btn-finish-action" onclick="selesaikanMonitoringTrip('${safeKodeJs}')" title="Selesaikan Perjalanan (Armada Sampai)">🏁 Selesaikan Perjalanan</button>`
                             : '';
@@ -3891,9 +3926,9 @@
                         const aksiColHtml = !isCompletedTrip
                             ? `<td style="text-align:center;">
                                 <div style="display:flex;gap:5px;justify-content:center;align-items:center;">
+                                    ${waBtnHtml}
                                     ${finishBtnHtml}
                                     ${delBtnHtml}
-                                    ${(!finishBtnHtml && !delBtnHtml) ? '<span style="color:#94A3B8;font-size:11px;">—</span>' : ''}
                                 </div>
                             </td>`
                             : `<td style="text-align:center;">
