@@ -130,18 +130,94 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        if ($action === 'delete_trip') {
+        if ($action === 'delete_batch') {
+            $isReturnOnly = !empty($payload['isReturn']);
+            $targetCols = $isReturnOnly ? ['sla_return', 'sla_roundtrip', 'monitoring_4h'] : $collections;
+            $targetSet = [];
+            $returnOnlyMonSet = [];
+            if (isset($payload['pairs']) && is_array($payload['pairs'])) {
+                foreach ($payload['pairs'] as $pair) {
+                    if (is_array($pair)) {
+                        $asalC = trim((string)($pair[0] ?? ''));
+                        $balikC = trim((string)($pair[1] ?? ''));
+                        if ($isReturnOnly) {
+                            if ($asalC !== '') $targetSet[$asalC] = true;
+                            if ($balikC !== '') {
+                                $targetSet[$balikC] = true;
+                                $returnOnlyMonSet[$balikC] = true;
+                            }
+                        } else {
+                            foreach ($pair as $codeItem) {
+                                $c = trim((string)$codeItem);
+                                if ($c !== '') {
+                                    $targetSet[$c] = true;
+                                    $targetSet[$c . '-RET'] = true;
+                                }
+                            }
+                        }
+                    } else {
+                        $c = trim((string)$pair);
+                        if ($c !== '') {
+                            $targetSet[$c] = true;
+                            if ($isReturnOnly) $returnOnlyMonSet[$c] = true;
+                            else $targetSet[$c . '-RET'] = true;
+                        }
+                    }
+                }
+            }
+            if (isset($payload['codes']) && is_array($payload['codes'])) {
+                foreach ($payload['codes'] as $codeItem) {
+                    $c = trim((string)$codeItem);
+                    if ($c !== '') {
+                        $targetSet[$c] = true;
+                        if ($isReturnOnly) $returnOnlyMonSet[$c] = true;
+                        else $targetSet[$c . '-RET'] = true;
+                    }
+                }
+            }
+            if (!empty($targetSet)) {
+                foreach ($targetCols as $col) {
+                    $activeSet = ($isReturnOnly && $col === 'monitoring_4h') ? $returnOnlyMonSet : $targetSet;
+                    if (empty($activeSet)) continue;
+                    foreach ($store[$col] as $docKey => $docVal) {
+                        $kStr = trim((string)$docKey);
+                        $k1 = is_array($docVal) ? trim((string)($docVal['kodeTugas'] ?? '')) : '';
+                        $k2 = is_array($docVal) ? trim((string)($docVal['kodeTugasBalikan'] ?? '')) : '';
+                        $kAsal = is_array($docVal) ? trim((string)($docVal['kodeTugasAsal'] ?? '')) : '';
+                        $kId = is_array($docVal) ? trim((string)($docVal['id'] ?? '')) : '';
+                        if (isset($activeSet[$kStr])
+                            || ($k1 !== '' && isset($activeSet[$k1]))
+                            || ($k2 !== '' && isset($activeSet[$k2]))
+                            || (!$isReturnOnly && $kAsal !== '' && isset($activeSet[$kAsal]))
+                            || ($isReturnOnly && $col !== 'monitoring_4h' && $kAsal !== '' && isset($activeSet[$kAsal]))
+                            || ($kId !== '' && isset($activeSet[$kId]))) {
+                            unset($store[$col][$docKey]);
+                            $deletedCount++;
+                        }
+                    }
+                }
+            }
+        } elseif ($action === 'delete_trip') {
             $kode = trim((string)($payload['kodeTugas'] ?? ''));
             $kodeBalikan = trim((string)($payload['kodeTugasBalikan'] ?? ($kode . '-RET')));
             if ($kode !== '') {
+                $targetSet = [$kode => true, ($kode . '-RET') => true];
+                if ($kodeBalikan !== '') $targetSet[$kodeBalikan] = true;
                 foreach ($collections as $col) {
-                    if (isset($store[$col][$kode])) {
-                        unset($store[$col][$kode]);
-                        $deletedCount++;
-                    }
-                    if ($kodeBalikan !== '' && isset($store[$col][$kodeBalikan])) {
-                        unset($store[$col][$kodeBalikan]);
-                        $deletedCount++;
+                    foreach ($store[$col] as $docKey => $docVal) {
+                        $kStr = trim((string)$docKey);
+                        $k1 = is_array($docVal) ? trim((string)($docVal['kodeTugas'] ?? '')) : '';
+                        $k2 = is_array($docVal) ? trim((string)($docVal['kodeTugasBalikan'] ?? '')) : '';
+                        $kAsal = is_array($docVal) ? trim((string)($docVal['kodeTugasAsal'] ?? '')) : '';
+                        $kId = is_array($docVal) ? trim((string)($docVal['id'] ?? '')) : '';
+                        if (isset($targetSet[$kStr])
+                            || ($k1 !== '' && isset($targetSet[$k1]))
+                            || ($k2 !== '' && isset($targetSet[$k2]))
+                            || ($kAsal !== '' && isset($targetSet[$kAsal]))
+                            || ($kId !== '' && isset($targetSet[$kId]))) {
+                            unset($store[$col][$docKey]);
+                            $deletedCount++;
+                        }
                     }
                 }
             }

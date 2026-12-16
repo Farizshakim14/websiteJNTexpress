@@ -443,11 +443,16 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     try {
-        if (localStorage.getItem('jnt_force_signout') === '1') {
-            localStorage.removeItem('jnt_force_signout');
+        // Isolasi per-tab: gunakan sessionStorage agar logout di Tab 2 tidak pernah mengeluarkan akun di Tab 1
+        if (sessionStorage.getItem('jnt_force_signout') === '1') {
+            sessionStorage.removeItem('jnt_force_signout');
             if (window.auth && typeof window.auth.signOut === 'function') {
                 window.__jntPendingSignOut = window.auth.signOut().catch(() => { });
             }
+        }
+        // Bersihkan sisa key legacy di localStorage dari versi sebelumnya jika masih ada
+        if (localStorage.getItem('jnt_force_signout')) {
+            localStorage.removeItem('jnt_force_signout');
         }
     } catch (_) { }
 
@@ -639,7 +644,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         return null;
     }
-    async function jntAcquireSessionLock(username) {
+    async function jntAcquireSessionLock(username, forceTakeover = false) {
         if (typeof window.ensureFirebaseAuth === 'function') {
             try { await window.ensureFirebaseAuth(); } catch (_) { }
         }
@@ -659,13 +664,14 @@ document.addEventListener('DOMContentLoaded', () => {
             username: cleanUname,
             sessionId,
             lastLogin: nowFmt,
+            force: Boolean(forceTakeover),
             userAgent: navigator.userAgent
         }, 3500);
         if (phpRes) {
-            if (!phpRes.ok) return { ok: false };
+            if (!phpRes.ok) return { ok: false, existingLastLogin: phpRes.existingLastLogin || '' };
             finalSid = phpRes.sessionId || sessionId;
             sessionStorage.setItem('jnt_session_id', finalSid);
-            return { ok: true, source: 'php' };
+            return { ok: true, source: 'php', takenOver: Boolean(forceTakeover) };
         }
 
         // Tier 2 (Fallback hanya jika hosting PHP tidak tersedia): Firestore active_sessions/{username}
@@ -675,11 +681,13 @@ document.addEventListener('DOMContentLoaded', () => {
             return { ok: true };
         }
         try {
+            let existingLastLogin = '';
             const ok = await window.db.runTransaction(async (tx) => {
                 const snap = await tx.get(ref);
                 const d = snap.exists ? snap.data() : null;
                 const isSameBrowser = d && d.userAgent === navigator.userAgent;
-                if (d && d.sessionId && d.isOnline !== false && !isSameBrowser && (Date.now() - (d.lastSeen || 0)) < SESSION_STALE_MS) {
+                if (!forceTakeover && d && d.sessionId && d.isOnline !== false && !isSameBrowser && (Date.now() - (d.lastSeen || 0)) < SESSION_STALE_MS) {
+                    existingLastLogin = d.lastLogin || '';
                     return false;
                 }
                 tx.set(ref, {
@@ -693,9 +701,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 }, { merge: true });
                 return true;
             });
-            if (!ok) return { ok: false };
+            if (!ok) return { ok: false, existingLastLogin };
             sessionStorage.setItem('jnt_session_id', finalSid);
-            return { ok: true, source: 'firestore' };
+            return { ok: true, source: 'firestore', takenOver: Boolean(forceTakeover) };
         } catch (e) {
             console.warn('[SESSION LOCK] Firestore tidak dapat diakses, fallback non-transactional:', e.code || e.message);
             try {
@@ -711,6 +719,58 @@ document.addEventListener('DOMContentLoaded', () => {
             sessionStorage.setItem('jnt_session_id', finalSid);
             return { ok: true };
         }
+    }
+
+    // Modal konfirmasi Ambil Alih Sesi (Force Login) ketika akun masih aktif di perangkat lain / lupa logout
+    function jntPromptSessionTakeover(usernameLabel, existingLastLogin = '') {
+        return new Promise((resolve) => {
+            const oldModal = document.getElementById('jnt-takeover-modal');
+            if (oldModal) oldModal.remove();
+
+            const safeUser = String(usernameLabel || 'Akun Anda')
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const safeTime = String(existingLastLogin || '').trim()
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const timeInfoHtml = safeTime
+                ? `<div style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:8px;padding:8px 12px;margin:0 0 18px;font-size:12.5px;color:#FDE68A;">⏱️ Sesi aktif tercatat sejak: <strong>${safeTime}</strong></div>`
+                : '';
+
+            const overlay = document.createElement('div');
+            overlay.id = 'jnt-takeover-modal';
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:999999;background:rgba(2,6,23,0.78);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;';
+            overlay.innerHTML = `
+              <div role="dialog" aria-modal="true" style="background:#111827;border:1px solid rgba(245,158,11,0.45);border-radius:16px;padding:28px 26px;max-width:430px;width:100%;text-align:center;color:#F8FAFC;font-family:'Plus Jakarta Sans',sans-serif;box-shadow:0 24px 64px rgba(0,0,0,0.55);">
+                <div style="font-size:40px;margin-bottom:10px;">⚠️</div>
+                <h2 style="color:#FBBF24;margin:0 0 10px;font-size:18px;font-weight:800;">Akun Sedang Aktif di Perangkat Lain</h2>
+                <p style="color:#CBD5E1;font-size:13.5px;line-height:1.6;margin:0 0 16px;">
+                  Akun <strong>${safeUser}</strong> terdeteksi masih login di perangkat/browser lain (atau tab sebelumnya ditutup tanpa logout).<br>
+                  Ingin mengeluarkan perangkat lama dan melanjutkan login di sini?
+                </p>
+                ${timeInfoHtml}
+                <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+                  <button type="button" id="jnt-btn-takeover-cancel" style="flex:1;min-width:120px;background:#1E293B;color:#E2E8F0;border:1px solid #334155;border-radius:10px;padding:11px 16px;font-size:13.5px;font-weight:700;cursor:pointer;">Batal</button>
+                  <button type="button" id="jnt-btn-takeover-confirm" style="flex:1.4;min-width:190px;background:#E30613;color:#FFFFFF;border:none;border-radius:10px;padding:11px 16px;font-size:13.5px;font-weight:700;cursor:pointer;box-shadow:0 8px 20px rgba(227,6,19,0.35);">🔄 Keluarkan &amp; Masuk</button>
+                </div>
+              </div>`;
+
+            const cleanup = (accepted) => {
+                document.removeEventListener('keydown', onKeyDown);
+                overlay.remove();
+                resolve(accepted);
+            };
+            const onKeyDown = (ev) => {
+                if (ev.key === 'Escape') cleanup(false);
+            };
+            document.addEventListener('keydown', onKeyDown);
+            overlay.addEventListener('click', (ev) => {
+                if (ev.target === overlay) cleanup(false);
+            });
+
+            document.body.appendChild(overlay);
+            overlay.querySelector('#jnt-btn-takeover-cancel')?.addEventListener('click', () => cleanup(false));
+            overlay.querySelector('#jnt-btn-takeover-confirm')?.addEventListener('click', () => cleanup(true));
+            overlay.querySelector('#jnt-btn-takeover-confirm')?.focus();
+        });
     }
     async function jntReleaseSessionLock() {
         const loginUser = String(sessionStorage.getItem('jnt_username_login') || '').toLowerCase().trim();
@@ -1058,12 +1118,14 @@ document.addEventListener('DOMContentLoaded', () => {
                         return;
                     }
 
-                    // Pastikan persistence aktif agar sesi bertahan saat pindah ke dashboard.html
+                    // ✅ ISOLASI MULTI-TAB / MULTI-AKUN:
+                    // Gunakan Persistence.SESSION agar setiap tab browser punya sesi Firebase Auth sendiri-sendiri
+                    // (Tab 1 bisa login Admin dan Tab 2 bisa login Vendor / akun lain secara bersamaan tanpa saling menimpa).
                     if (typeof firebase !== 'undefined' && firebase.auth && firebase.auth.Auth && firebase.auth.Auth.Persistence) {
                         try {
-                            await window.auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+                            await window.auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
                         } catch (_) {
-                            try { await window.auth.setPersistence(firebase.auth.Auth.Persistence.SESSION); } catch (_) { }
+                            try { await window.auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL); } catch (_) { }
                         }
                     }
 
@@ -1281,15 +1343,29 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
 
                     // Validasi Single-Session Lock (1 akun hanya boleh 1 device aktif — Hosting-First 0 Read/Write Firestore)
+                    // Jika masih terkunci di perangkat lama (mis. lupa logout), tawarkan Ambil Alih Sesi (Force Login).
                     let lockRes = { ok: true };
                     try {
-                        lockRes = await jntAcquireSessionLock(targetUname);
+                        lockRes = await jntAcquireSessionLock(targetUname, false);
                     } catch (lockErr) {
                         console.warn('[AUTH] Session lock check bypassed due to network/firestore error:', lockErr);
                     }
                     if (!lockRes.ok) {
+                        const wantTakeover = await jntPromptSessionTakeover(
+                            profile.fullname || profile.username || targetUname,
+                            lockRes.existingLastLogin || ''
+                        );
+                        if (wantTakeover) {
+                            try {
+                                lockRes = await jntAcquireSessionLock(targetUname, true);
+                            } catch (_) {
+                                lockRes = { ok: true };
+                            }
+                        }
+                    }
+                    if (!lockRes.ok) {
                         if (window.auth) { try { await window.auth.signOut(); } catch (_) { } }
-                        resetLoginUi('Akun ini sedang digunakan di perangkat/browser lain. Silakan logout dari perangkat tersebut terlebih dahulu.');
+                        resetLoginUi('Login dibatalkan. Akun masih aktif di perangkat/browser lain.');
                         return;
                     }
 
@@ -1305,7 +1381,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     try {
                         sessionStorage.removeItem('_jnt_redir_count');
                         sessionStorage.removeItem('_jnt_redir_ts');
-                        localStorage.removeItem('jnt_force_signout');
+                        sessionStorage.removeItem('jnt_force_signout');
                         sessionStorage.setItem('jnt_verified_prof_cache', JSON.stringify({
                             uid: authResult.user?.uid || profile.uid || '',
                             ts: Date.now(),
@@ -1672,9 +1748,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (typeof window !== 'undefined' && window.auth && typeof window.auth.signOut === 'function') {
                 window.auth.signOut().catch(() => { });
             }
-            if (typeof localStorage !== 'undefined') {
-                localStorage.setItem('jnt_force_signout', '1');
-            }
         } catch (_) { }
 
         try {
@@ -1737,7 +1810,22 @@ document.addEventListener('DOMContentLoaded', () => {
         document.body.appendChild(sidebarBackdrop);
     }
 
-    const SIDEBAR_COLLAPSED_KEY = 'jnt_sidebar_collapsed';
+    // Helper kunci preferensi UI per-user (tema, font, kepadatan, sidebar, panel) agar Akun A & Akun B di 1 browser punya tampilan sendiri-sendiri
+    const jntGetUiPrefUserSuffix = () => {
+        try {
+            const raw = sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_user_uid') || '';
+            return String(raw).toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+        } catch (_) {
+            return '';
+        }
+    };
+    const jntUiPrefKey = (baseKey) => {
+        const suffix = jntGetUiPrefUserSuffix();
+        return suffix ? `${baseKey}__${suffix}` : baseKey;
+    };
+    window.jntUiPrefKey = jntUiPrefKey;
+
+    const SIDEBAR_COLLAPSED_KEY = jntUiPrefKey('jnt_sidebar_collapsed');
     const hamburgerBtns = document.querySelectorAll('.hamburger-btn');
 
     const syncHamburgerButtonState = () => {
@@ -1885,25 +1973,76 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // 3. Real-Time Asia/Jakarta Date and Clock Engine
-    function updateGlobalHeaderDateTime() {
-        const now = new Date();
-        const dateStr = now.toLocaleDateString('id-ID', {
-            timeZone: 'Asia/Jakarta',
-            day: 'numeric',
-            month: 'long',
-            year: 'numeric'
+    // 3. Real-Time Global Date, Clock & System Branding Engine (Sinkron Cloud Informasi Sistem!)
+    function getActiveSystemGeneralSettings() {
+        if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getSystemGeneralSettings === 'function') {
+            return JNTFirebaseService.getSystemGeneralSettings();
+        }
+        return {
+            systemName: 'Transportation Monitoring System',
+            companyName: 'J&T Express',
+            address: 'Jl. Raya Bandara Soekarno-Hatta No.1, Tangerang, Banten',
+            timezone: 'Asia/Jakarta',
+            timeFormat: '24h',
+            dateFormat: 'dd/mm/yyyy',
+            language: 'id'
+        };
+    }
+    window.jntGetSystemGeneralSettings = getActiveSystemGeneralSettings;
+
+    function applySystemGeneralSettingsToUI(settingsOverride) {
+        const cfg = settingsOverride || getActiveSystemGeneralSettings();
+        const sysTitleEls = document.querySelectorAll('.sidebar-footer-title');
+        sysTitleEls.forEach(el => {
+            if (cfg.systemName) {
+                el.innerHTML = String(cfg.systemName)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                    .replace(/\s+(Monitoring\s+System)$/i, '<br>$1');
+            }
         });
-        const dayStr = now.toLocaleDateString('id-ID', {
-            timeZone: 'Asia/Jakarta',
+        updateGlobalHeaderDateTime();
+    }
+
+    function updateGlobalHeaderDateTime() {
+        const cfg = getActiveSystemGeneralSettings();
+        const tz = cfg.timezone || 'Asia/Jakarta';
+        const tzLabel = tz === 'Asia/Makassar' ? 'WITA' : (tz === 'Asia/Jayapura' ? 'WIT' : 'WIB');
+        const locale = cfg.language === 'en' ? 'en-US' : 'id-ID';
+        const use12h = cfg.timeFormat === '12h';
+        const now = new Date();
+
+        const dayStr = now.toLocaleDateString(locale, {
+            timeZone: tz,
             weekday: 'long'
         });
-        const timeStr = now.toLocaleTimeString('id-ID', {
-            timeZone: 'Asia/Jakarta',
+
+        let dateStr = '';
+        if (cfg.dateFormat === 'mm/dd/yyyy' || cfg.dateFormat === 'yyyy-mm-dd') {
+            const parts = new Intl.DateTimeFormat('en-GB', {
+                timeZone: tz,
+                day: '2-digit',
+                month: '2-digit',
+                year: 'numeric'
+            }).formatToParts(now);
+            const dd = (parts.find(p => p.type === 'day') || {}).value || '01';
+            const mm = (parts.find(p => p.type === 'month') || {}).value || '01';
+            const yyyy = (parts.find(p => p.type === 'year') || {}).value || '2026';
+            dateStr = cfg.dateFormat === 'mm/dd/yyyy' ? `${mm}/${dd}/${yyyy}` : `${yyyy}-${mm}-${dd}`;
+        } else {
+            dateStr = now.toLocaleDateString(locale, {
+                timeZone: tz,
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric'
+            });
+        }
+
+        const timeStr = now.toLocaleTimeString(use12h ? 'en-US' : 'id-ID', {
+            timeZone: tz,
             hour: '2-digit',
             minute: '2-digit',
             second: '2-digit',
-            hour12: false
+            hour12: use12h
         }).replace(/\./g, ':');
 
         const dateChips = document.querySelectorAll('.inc-date-chip, #rep-clock-badge');
@@ -1912,24 +2051,27 @@ document.addEventListener('DOMContentLoaded', () => {
             let dateEl = chip.querySelector('.jnt-chip-date');
             let clockEl = chip.querySelector('.jnt-chip-clock');
             if (!dateEl || !clockEl) {
-                chip.innerHTML = `<span class="jnt-chip-date" id="sh-top-date-text">📅 ${dayStr}, ${dateStr}</span><span class="jnt-chip-clock" id="sh-top-clock-text">${timeStr} WIB</span>`;
+                chip.innerHTML = `<span class="jnt-chip-date" id="sh-top-date-text">📅 ${dayStr}, ${dateStr}</span><span class="jnt-chip-clock" id="sh-top-clock-text">${timeStr} ${tzLabel}</span>`;
             } else {
                 dateEl.textContent = `📅 ${dayStr}, ${dateStr}`;
-                clockEl.textContent = `${timeStr} WIB`;
+                clockEl.textContent = `${timeStr} ${tzLabel}`;
             }
         });
 
         const shiftClockEl = document.getElementById('sh-current-time-text');
         if (shiftClockEl) {
-            shiftClockEl.textContent = `WAKTU AKTUAL: ${timeStr} WIB`;
+            shiftClockEl.textContent = `WAKTU AKTUAL: ${timeStr} ${tzLabel}`;
         }
     }
 
     if (window.__jntDateInterval) {
         clearInterval(window.__jntDateInterval);
     }
-    updateGlobalHeaderDateTime();
+    applySystemGeneralSettingsToUI();
     window.__jntDateInterval = setInterval(updateGlobalHeaderDateTime, 1000);
+    window.addEventListener('jnt_system_general_settings_updated', (ev) => {
+        applySystemGeneralSettingsToUI(ev && ev.detail ? ev.detail : null);
+    });
 
 
     // ----------------------------------------------------
@@ -2002,8 +2144,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     card.style.display = 'block'; // Display gracefully while highlighting
                 }
             });
-        } else if (btnId === 'btn-save-general-settings') {
-            window.showToastNotification('Pengaturan Disimpan', 'Informasi umum sistem berhasil disimpan ke profil.', 'success');
         } else if (btn.classList.contains('btn-data-action')) {
             if (text.includes('Export') && !btnId) {
                 const dummyData = { system: "J&T Express TMS", date: new Date().toISOString() };
@@ -2464,102 +2604,132 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // ----------------------------------------------------
-    // 4b. SETTINGS DROPDOWNS — Persist & Restore (settings.html)
-    // Semua <select> di settings.html disimpan ke localStorage dan
-    // dipulihkan saat halaman dibuka ulang.
+    // 4b. SETTINGS FORM — Cloud Informasi Sistem + Per-User Pengaturan Tampilan (settings.html)
+    // - Card 1 (Informasi Sistem): Sinkron Cloud Firestore & Hosting (Admin/Management/SPV dapat edit, role lain read-only)
+    // - Card 2 (Pengaturan Tampilan): Per-user di localStorage (setiap akun bebas atur tema, font, kepadatan sendiri)
     // ----------------------------------------------------
     if (isSettingsPage) {
-        const SETTINGS_KEYS = [
-            'setting-timezone', 'setting-time-format', 'setting-date-format',
-            'setting-language', 'setting-font-size', 'setting-density'
-        ];
+        const sysNameInput = document.getElementById('setting-system-name');
+        const compNameInput = document.getElementById('setting-company-name');
+        const compAddrInput = document.getElementById('setting-company-address');
+        const tzSelect = document.getElementById('setting-timezone');
+        const timeFmtSelect = document.getElementById('setting-time-format');
+        const dateFmtSelect = document.getElementById('setting-date-format');
+        const langSelect = document.getElementById('setting-language');
+        const btnSaveGeneral = document.getElementById('btn-save-general-settings');
 
         const fontSelect = document.getElementById('setting-font-size');
         const densitySelect = document.getElementById('setting-density');
+        const btnSaveDisplay = document.getElementById('btn-save-display-settings');
 
-        // Restore saved values on load
-        SETTINGS_KEYS.forEach(id => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            const saved = localStorage.getItem('jnt_' + id);
-            if (saved) el.value = saved;
-        });
-
-        // Live preview on font size change
-        if (fontSelect) {
-            fontSelect.addEventListener('change', () => {
-                if (typeof applyFontSize === 'function') {
-                    applyFontSize(fontSelect.value);
-                } else {
-                    localStorage.setItem('jnt_setting-font-size', fontSelect.value);
-                    document.documentElement.classList.remove('font-size-small', 'font-size-medium', 'font-size-large');
-                    document.documentElement.classList.add('font-size-' + fontSelect.value);
-                }
-            });
-        }
-
-        // Live preview on density change
-        if (densitySelect) {
-            densitySelect.addEventListener('change', () => {
-                if (typeof applyDensity === 'function') {
-                    applyDensity(densitySelect.value);
-                } else {
-                    localStorage.setItem('jnt_setting-density', densitySelect.value);
-                    document.documentElement.classList.remove('density-compact', 'density-normal', 'density-comfortable');
-                    document.documentElement.classList.add('density-' + densitySelect.value);
-                }
-            });
-        }
-
-        // Other settings dropdown change listener
-        SETTINGS_KEYS.forEach(id => {
-            if (id === 'setting-font-size' || id === 'setting-density') return;
-            const el = document.getElementById(id);
-            if (!el) return;
-            el.addEventListener('change', () => {
-                localStorage.setItem('jnt_' + id, el.value);
-            });
-        });
-
-        // Wire "Simpan Perubahan" buttons to persist and apply all settings immediately
-        const handleSaveSettings = (e) => {
-            if (e) e.stopPropagation();
-            SETTINGS_KEYS.forEach(id => {
-                const el = document.getElementById(id);
-                if (el) localStorage.setItem('jnt_' + id, el.value);
-            });
-
-            if (fontSelect) {
-                if (typeof applyFontSize === 'function') applyFontSize(fontSelect.value);
-                else {
-                    document.documentElement.classList.remove('font-size-small', 'font-size-medium', 'font-size-large');
-                    document.documentElement.classList.add('font-size-' + fontSelect.value);
-                }
-            }
-
-            if (densitySelect) {
-                if (typeof applyDensity === 'function') applyDensity(densitySelect.value);
-                else {
-                    document.documentElement.classList.remove('density-compact', 'density-normal', 'density-comfortable');
-                    document.documentElement.classList.add('density-' + densitySelect.value);
-                }
-            }
-
-            const sizeText = fontSelect?.options[fontSelect.selectedIndex]?.text || 'Sedang';
-            const densityText = densitySelect?.options[densitySelect.selectedIndex]?.text || 'Normal';
-
-            if (window.showToastNotification) {
-                window.showToastNotification('✅ Pengaturan Disimpan', `Ukuran Font (${sizeText}) & Kepadatan (${densityText}) berhasil diterapkan ke sistem!`, 'success');
-            } else {
-                alert(`✅ Pengaturan Disimpan: Ukuran Font (${sizeText}) & Kepadatan (${densityText}) telah berhasil diterapkan!`);
-            }
+        const populateGeneralSettingsForm = (cfg) => {
+            const s = cfg || getActiveSystemGeneralSettings();
+            if (sysNameInput) sysNameInput.value = s.systemName || '';
+            if (compNameInput) compNameInput.value = s.companyName || '';
+            if (compAddrInput) compAddrInput.value = s.address || '';
+            if (tzSelect && s.timezone) tzSelect.value = s.timezone;
+            if (timeFmtSelect && s.timeFormat) timeFmtSelect.value = s.timeFormat;
+            if (dateFmtSelect && s.dateFormat) dateFmtSelect.value = s.dateFormat;
+            if (langSelect && s.language) langSelect.value = s.language;
         };
 
-        document.querySelectorAll('.btn-st-red, .btn-st-outline').forEach(btn => {
-            if (btn.textContent.trim().includes('Simpan')) {
-                btn.addEventListener('click', handleSaveSettings);
+        // Terapkan hak akses Card 1 (Informasi Sistem): Admin/Management/SPV bisa edit, role lain hanya lihat (read-only)
+        const canEditGeneral = !window.jntGetRolePermissions || window.jntGetRolePermissions().canEditSettings;
+        [sysNameInput, compNameInput, compAddrInput, tzSelect, timeFmtSelect, dateFmtSelect, langSelect].forEach(el => {
+            if (!el) return;
+            if (!canEditGeneral) {
+                el.disabled = true;
+                el.title = 'Hanya Admin / Management / Supervisor yang dapat mengubah Informasi Sistem.';
             }
         });
+        if (btnSaveGeneral && !canEditGeneral) {
+            btnSaveGeneral.style.display = 'none';
+        }
+
+        // Pulihkan nilai awal dari cache & langsung sinkron dari Cloud Firestore agar selalu paling terbaru
+        populateGeneralSettingsForm(getActiveSystemGeneralSettings());
+        if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.syncSystemGeneralSettingsFromCloud === 'function') {
+            JNTFirebaseService.syncSystemGeneralSettingsFromCloud(true).then((cloudCfg) => {
+                populateGeneralSettingsForm(cloudCfg);
+                applySystemGeneralSettingsToUI(cloudCfg);
+            }).catch(() => { });
+        }
+        window.addEventListener('jnt_system_general_settings_updated', (ev) => {
+            if (ev && ev.detail) populateGeneralSettingsForm(ev.detail);
+        });
+
+        // Simpan Informasi Sistem ke Cloud Firestore + Hosting cPanel (sinkron ke semua akun & perangkat!)
+        if (btnSaveGeneral && canEditGeneral) {
+            btnSaveGeneral.addEventListener('click', async (e) => {
+                if (e) e.stopPropagation();
+                const payload = {
+                    systemName: sysNameInput ? sysNameInput.value.trim() : 'Transportation Monitoring System',
+                    companyName: compNameInput ? compNameInput.value.trim() : 'J&T Express',
+                    address: compAddrInput ? compAddrInput.value.trim() : '',
+                    timezone: tzSelect ? tzSelect.value : 'Asia/Jakarta',
+                    timeFormat: timeFmtSelect ? timeFmtSelect.value : '24h',
+                    dateFormat: dateFmtSelect ? dateFmtSelect.value : 'dd/mm/yyyy',
+                    language: langSelect ? langSelect.value : 'id'
+                };
+                const origTxt = btnSaveGeneral.textContent;
+                btnSaveGeneral.disabled = true;
+                btnSaveGeneral.textContent = '⏳ Menyimpan...';
+                try {
+                    if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.saveSystemGeneralSettings === 'function') {
+                        const saved = await JNTFirebaseService.saveSystemGeneralSettings(payload);
+                        populateGeneralSettingsForm(saved);
+                        applySystemGeneralSettingsToUI(saved);
+                    }
+                    if (window.showToastNotification) {
+                        window.showToastNotification(
+                            '✅ Informasi Sistem Tersimpan ke Cloud',
+                            'Nama Sistem, Perusahaan, Alamat, Zona Waktu & Format Tanggal otomatis sinkron ke semua akun & perangkat.',
+                            'success'
+                        );
+                    }
+                } catch (err) {
+                    const msg = (err && err.message) ? err.message : 'Gagal menyimpan Informasi Sistem ke Cloud.';
+                    if (window.showToastNotification) {
+                        window.showToastNotification('❌ Gagal Menyimpan', msg, 'error');
+                    } else {
+                        alert(msg);
+                    }
+                } finally {
+                    btnSaveGeneral.disabled = false;
+                    btnSaveGeneral.textContent = origTxt;
+                }
+            });
+        }
+
+        // Restore & live preview Per-User Pengaturan Tampilan (Font Size & Kepadatan)
+        if (fontSelect) {
+            const savedFont = localStorage.getItem(jntUiPrefKey('jnt_setting-font-size'));
+            if (savedFont) fontSelect.value = savedFont;
+            fontSelect.addEventListener('change', () => {
+                if (typeof applyFontSize === 'function') applyFontSize(fontSelect.value);
+            });
+        }
+        if (densitySelect) {
+            const savedDen = localStorage.getItem(jntUiPrefKey('jnt_setting-density'));
+            if (savedDen) densitySelect.value = savedDen;
+            densitySelect.addEventListener('change', () => {
+                if (typeof applyDensity === 'function') applyDensity(densitySelect.value);
+            });
+        }
+
+        // Simpan Pengaturan Tampilan khusus untuk akun ini saja (tidak memengaruhi akun lain)
+        if (btnSaveDisplay) {
+            btnSaveDisplay.addEventListener('click', (e) => {
+                if (e) e.stopPropagation();
+                if (fontSelect && typeof applyFontSize === 'function') applyFontSize(fontSelect.value);
+                if (densitySelect && typeof applyDensity === 'function') applyDensity(densitySelect.value);
+                const sizeText = fontSelect?.options[fontSelect.selectedIndex]?.text || 'Sedang';
+                const densityText = densitySelect?.options[densitySelect.selectedIndex]?.text || 'Normal';
+                if (window.showToastNotification) {
+                    window.showToastNotification('✅ Pengaturan Tampilan Disimpan', `Preferensi tampilan akun Anda (${sizeText} • ${densityText}) berhasil disimpan.`, 'success');
+                }
+            });
+        }
     }
 
     // ----------------------------------------------------
@@ -6591,13 +6761,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // =========================================================================
-    // 12. SETTINGS & THEME ENGINE (settings.html & Global Application)
+    // 12. SETTINGS & THEME ENGINE (settings.html & Global Application — PER USER!)
     // =========================================================================
-    // Apply saved theme settings globally on all pages
-    const savedThemeMode = localStorage.getItem('jnt_theme_mode') || 'light';
-    const savedThemeColor = localStorage.getItem('jnt_theme_color');
-    const savedFontSize = localStorage.getItem('jnt_setting-font-size') || 'medium';
-    const savedDensity = localStorage.getItem('jnt_setting-density') || 'normal';
+    // Apply saved theme settings per user so Akun A (Light) & Akun B (Dark) in 1 browser stay independent
+    const THEME_MODE_KEY = jntUiPrefKey('jnt_theme_mode');
+    const THEME_COLOR_KEY = jntUiPrefKey('jnt_theme_color');
+    const FONT_SIZE_KEY = jntUiPrefKey('jnt_setting-font-size');
+    const DENSITY_KEY = jntUiPrefKey('jnt_setting-density');
+
+    const savedThemeMode = localStorage.getItem(THEME_MODE_KEY) || 'light';
+    const savedThemeColor = localStorage.getItem(THEME_COLOR_KEY);
+    const savedFontSize = localStorage.getItem(FONT_SIZE_KEY) || 'medium';
+    const savedDensity = localStorage.getItem(DENSITY_KEY) || 'normal';
 
     const applyThemeMode = (mode) => {
         const isDark = mode === 'dark';
@@ -6624,7 +6799,7 @@ document.addEventListener('DOMContentLoaded', () => {
             document.body.classList.remove('font-size-small', 'font-size-medium', 'font-size-large');
             document.body.classList.add('font-size-' + chosen);
         }
-        localStorage.setItem('jnt_setting-font-size', chosen);
+        localStorage.setItem(FONT_SIZE_KEY, chosen);
         const sel = document.getElementById('setting-font-size');
         if (sel && sel.value !== chosen) sel.value = chosen;
         window.dispatchEvent(new CustomEvent('jnt-font-size-changed', { detail: { size: chosen } }));
@@ -6639,7 +6814,7 @@ document.addEventListener('DOMContentLoaded', () => {
             document.body.classList.remove('density-compact', 'density-normal', 'density-comfortable');
             document.body.classList.add('density-' + chosen);
         }
-        localStorage.setItem('jnt_setting-density', chosen);
+        localStorage.setItem(DENSITY_KEY, chosen);
         const sel = document.getElementById('setting-density');
         if (sel && sel.value !== chosen) sel.value = chosen;
         window.dispatchEvent(new CustomEvent('jnt-density-changed', { detail: { density: chosen } }));
@@ -6656,7 +6831,7 @@ document.addEventListener('DOMContentLoaded', () => {
         button.addEventListener('click', () => {
             const mode = button.dataset.themeMode;
             if (mode !== 'light' && mode !== 'dark') return;
-            localStorage.setItem('jnt_theme_mode', mode);
+            localStorage.setItem(THEME_MODE_KEY, mode);
             applyThemeMode(mode);
         });
     });

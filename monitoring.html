@@ -17,11 +17,13 @@
         rel="stylesheet">
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
-        if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
-        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
-        const _fs = localStorage.getItem('jnt_setting-font-size');
+        const _prefU = String(sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_user_uid') || '').toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+        const _pk = (k) => _prefU ? (k + '__' + _prefU) : k;
+        if (localStorage.getItem(_pk('jnt_theme_mode')) === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem(_pk('jnt_sidebar_collapsed')) === '1') document.documentElement.classList.add('sidebar-collapsed');
+        const _fs = localStorage.getItem(_pk('jnt_setting-font-size'));
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
-        const _den = localStorage.getItem('jnt_setting-density');
+        const _den = localStorage.getItem(_pk('jnt_setting-density'));
         if (_den) document.documentElement.classList.add('density-' + _den);
         const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
         const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
@@ -1580,7 +1582,8 @@
             // ═══════════════════════════════════════════════════════
             // COLLAPSIBLE PANELS & FULL TABLE VIEW CONTROLLER
             // ═══════════════════════════════════════════════════════
-            const MON_VIS_STORAGE_KEY = 'jnt_ui_visibility_mon_v1';
+            const _monPrefUser = String(sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_user_uid') || '').toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+            const MON_VIS_STORAGE_KEY = _monPrefUser ? ('jnt_ui_visibility_mon_v1__' + _monPrefUser) : 'jnt_ui_visibility_mon_v1';
             let _monPanelVisibility = { sheet: true, filter: true, kpi: true, bottom: true };
             try {
                 const savedVis = localStorage.getItem(MON_VIS_STORAGE_KEY);
@@ -1701,7 +1704,10 @@
             };
 
             window.selectMonVendorTab = function (vendorKey) {
-                window._monCurrentVendor = vendorKey;
+                const vScope = (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function')
+                    ? JNTFirebaseService.getActiveVendorScope()
+                    : null;
+                window._monCurrentVendor = (vScope && vScope.shortCode) ? vScope.shortCode : vendorKey;
                 renderMonVendorTabs();
                 applyFilters();
             };
@@ -1710,6 +1716,13 @@
                 const track = document.getElementById('mon-excel-tabs-track');
                 if (!track) return;
 
+                const vScope = (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function')
+                    ? JNTFirebaseService.getActiveVendorScope()
+                    : null;
+                if (vScope && vScope.shortCode) {
+                    window._monCurrentVendor = vScope.shortCode;
+                }
+
                 const cur = window._monCurrentVendor || 'ALL';
                 const isRetTab = window._monTripType === 'return';
                 const tripsForType = rawMonitoringList.filter(item => {
@@ -1717,8 +1730,32 @@
                     return isRetTab ? isRet : !isRet;
                 });
 
-                const html = OFFICIAL_VENDORS.map(v => {
-                    const isActive = (cur === v.key) ? ' active' : '';
+                // Untuk akun VENDOR, sembunyikan "SEMUA VENDOR" dan seluruh vendor lain — tampilkan hanya sheet vendor miliknya
+                let visibleVendors = (vScope && vScope.shortCode)
+                    ? OFFICIAL_VENDORS.filter(v => v.key !== 'ALL' && (v.key === vScope.shortCode || isVendorMatch(vScope.fullName || vScope.shortCode, v.key)))
+                    : OFFICIAL_VENDORS;
+                if (vScope && vScope.shortCode && visibleVendors.length === 0) {
+                    visibleVendors = [{ key: vScope.shortCode, name: vScope.shortCode, fullName: vScope.fullName || vScope.shortCode }];
+                }
+                if (vScope && vScope.shortCode && visibleVendors.length === 1) {
+                    window._monCurrentVendor = visibleVendors[0].key;
+                }
+
+                // Sembunyikan tombol panah geser < > jika hanya ada 1 sheet vendor
+                const sheetSection = document.getElementById('mon-section-sheet-vendor');
+                if (sheetSection) {
+                    sheetSection.querySelectorAll('.excel-nav-arrow, .excel-scroll-btn').forEach(btn => {
+                        btn.style.display = visibleVendors.length <= 1 ? 'none' : '';
+                    });
+                    const subEl = sheetSection.querySelector('.excel-sheet-subtitle');
+                    if (subEl && vScope && vScope.shortCode) {
+                        subEl.textContent = 'Menampilkan khusus sheet vendor Anda (' + visibleVendors[0].name + ')';
+                    }
+                }
+
+                const effectiveCur = window._monCurrentVendor || 'ALL';
+                const html = visibleVendors.map(v => {
+                    const isActive = (effectiveCur === v.key) ? ' active' : '';
                     const isAll = (v.key === 'ALL') ? ' all-tab' : '';
                     const count = (v.key === 'ALL')
                         ? tripsForType.length
@@ -3539,10 +3576,16 @@
                         if (isRet) return false;
                     }
 
-                    // Filter Sheet Vendor Tab
-                    if (window._monCurrentVendor && window._monCurrentVendor !== 'ALL') {
-                        const itemV = item.vendor || item.namaVendor || (activeIncomingMap[item.kodeTugas]?.vendor) || '';
-                        if (!isVendorMatch(itemV, window._monCurrentVendor)) return false;
+                    // Filter Sheet Vendor Tab (terkunci ke vendor milik akun VENDOR)
+                    const vScopeActive = (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function')
+                        ? JNTFirebaseService.getActiveVendorScope()
+                        : null;
+                    const effectiveVendorFilter = (vScopeActive && vScopeActive.shortCode)
+                        ? vScopeActive.shortCode
+                        : window._monCurrentVendor;
+                    if (effectiveVendorFilter && effectiveVendorFilter !== 'ALL') {
+                        const itemV = item.vendor || item.namaVendor || (activeIncomingMap[item.kodeTugas]?.vendor) || (activeIncomingMap[item.kodeTugasAsal]?.vendor) || '';
+                        if (!isVendorMatch(itemV, effectiveVendorFilter)) return false;
                     }
 
                     // 4. Search Teks (Cari Kode Tugas / Plat / Driver / Trip)

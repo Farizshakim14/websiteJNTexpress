@@ -14,11 +14,13 @@
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
-        if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
-        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
-        const _fs = localStorage.getItem('jnt_setting-font-size');
+        const _prefU = String(sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_user_uid') || '').toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+        const _pk = (k) => _prefU ? (k + '__' + _prefU) : k;
+        if (localStorage.getItem(_pk('jnt_theme_mode')) === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem(_pk('jnt_sidebar_collapsed')) === '1') document.documentElement.classList.add('sidebar-collapsed');
+        const _fs = localStorage.getItem(_pk('jnt_setting-font-size'));
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
-        const _den = localStorage.getItem('jnt_setting-density');
+        const _den = localStorage.getItem(_pk('jnt_setting-density'));
         if (_den) document.documentElement.classList.add('density-' + _den);
         const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
         const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');

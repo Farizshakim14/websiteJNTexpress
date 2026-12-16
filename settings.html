@@ -16,11 +16,13 @@
         rel="stylesheet">
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
-        if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
-        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
-        const _fs = localStorage.getItem('jnt_setting-font-size');
+        const _prefU = String(sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_user_uid') || '').toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+        const _pk = (k) => _prefU ? (k + '__' + _prefU) : k;
+        if (localStorage.getItem(_pk('jnt_theme_mode')) === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem(_pk('jnt_sidebar_collapsed')) === '1') document.documentElement.classList.add('sidebar-collapsed');
+        const _fs = localStorage.getItem(_pk('jnt_setting-font-size'));
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
-        const _den = localStorage.getItem('jnt_setting-density');
+        const _den = localStorage.getItem(_pk('jnt_setting-density'));
         if (_den) document.documentElement.classList.add('density-' + _den);
         const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
         const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
@@ -269,16 +271,16 @@
 
                         <div class="st-card-body">
                             <div class="form-group-st">
-                                <label>Nama Sistem</label>
-                                <input type="text" value="Transportation Monitoring System">
+                                <label for="setting-system-name">Nama Sistem</label>
+                                <input type="text" id="setting-system-name" name="system-name" value="Transportation Monitoring System">
                             </div>
                             <div class="form-group-st">
-                                <label>Perusahaan</label>
-                                <input type="text" value="J&T Express">
+                                <label for="setting-company-name">Perusahaan</label>
+                                <input type="text" id="setting-company-name" name="company-name" value="J&T Express">
                             </div>
                             <div class="form-group-st">
-                                <label>Alamat</label>
-                                <textarea rows="2">Jl. Raya Bandara Soekarno-Hatta No.1, Tangerang, Banten</textarea>
+                                <label for="setting-company-address">Alamat</label>
+                                <textarea id="setting-company-address" name="company-address" rows="2">Jl. Raya Bandara Soekarno-Hatta No.1, Tangerang, Banten</textarea>
                             </div>
                             <div class="st-double-row">
                                 <div class="form-group-st">

@@ -93,13 +93,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $existing = $sessions[$key] ?? null;
 
         if ($action === 'acquire') {
+            $forceTakeover = !empty($payload['force']);
             $isSameBrowser = $existing && isset($existing['userAgent']) && $existing['userAgent'] === $userAgent;
-            $isActiveOther = $existing && !empty($existing['sessionId']) && !$isSameBrowser && (($nowMs - (int)($existing['lastSeen'] ?? 0)) < $staleMs);
+            $isActiveOther = !$forceTakeover && $existing && !empty($existing['sessionId']) && !$isSameBrowser && (($nowMs - (int)($existing['lastSeen'] ?? 0)) < $staleMs);
 
             if ($isActiveOther) {
                 $response = [
                     'success' => true,
                     'ok' => false,
+                    'existingLastLogin' => $existing['lastLogin'] ?? '',
                     'message' => 'Akun sedang digunakan di perangkat atau browser lain.'
                 ];
             } else {
@@ -115,6 +117,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $response = [
                     'success' => true,
                     'ok' => true,
+                    'takenOver' => $forceTakeover,
                     'sessionId' => $newSid,
                     'lastSeen' => $nowMs,
                     'lastLogin' => $sessions[$key]['lastLogin']

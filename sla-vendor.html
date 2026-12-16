@@ -16,11 +16,13 @@
         rel="stylesheet">
     <!-- Anti-Flash Dark Theme, Font Size & Density Pre-Initialization -->
     <script>
-        if (localStorage.getItem('jnt_theme_mode') === 'dark') document.documentElement.classList.add('dark-body-theme');
-        if (localStorage.getItem('jnt_sidebar_collapsed') === '1') document.documentElement.classList.add('sidebar-collapsed');
-        const _fs = localStorage.getItem('jnt_setting-font-size');
+        const _prefU = String(sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_user_uid') || '').toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+        const _pk = (k) => _prefU ? (k + '__' + _prefU) : k;
+        if (localStorage.getItem(_pk('jnt_theme_mode')) === 'dark') document.documentElement.classList.add('dark-body-theme');
+        if (localStorage.getItem(_pk('jnt_sidebar_collapsed')) === '1') document.documentElement.classList.add('sidebar-collapsed');
+        const _fs = localStorage.getItem(_pk('jnt_setting-font-size'));
         if (_fs) document.documentElement.classList.add('font-size-' + _fs);
-        const _den = localStorage.getItem('jnt_setting-density');
+        const _den = localStorage.getItem(_pk('jnt_setting-density'));
         if (_den) document.documentElement.classList.add('density-' + _den);
         const _rawR = String(sessionStorage.getItem('jnt_user_role') || '').toUpperCase().trim().replace(/[\s\-]+/g, '_');
         const _normR = _rawR.includes('DEVELOPER') ? 'DEVELOPER' : _rawR.includes('OWNER') ? 'OWNER' : _rawR.includes('ADMIN') ? 'ADMIN' : _rawR.includes('ASISTEN') ? 'ASISTEN_MANAGER' : _rawR.includes('MANAGER') ? 'MANAGER' : (_rawR.includes('SUPERVISOR') || _rawR === 'SPV') ? 'SUPERVISOR' : _rawR.includes('FINANCE') ? 'FINANCE' : _rawR.includes('VENDOR') ? 'VENDOR' : (_rawR ? 'STAFF_VEHICLE_DISPATCH' : '');
@@ -1420,6 +1422,7 @@
     <script src="firebase-service.js"></script>
     <script src="sla-countdown-engine.js"></script>
     <script src="app.js"></script>
+    <script src="smart-autofill.js"></script>
     <script>
         // ── TAB & STATE MANAGEMENT ───────────────────────────────────────────
         window._currentSlaTab = 'outbound';
@@ -2126,7 +2129,8 @@
         };
 
         // ── COLLAPSIBLE PANELS & FULL TABLE VIEW CONTROLLER (SLA VENDOR) ──
-        var SLA_VIS_STORAGE_KEY = 'jnt_ui_visibility_sla_v1';
+        var _slaPrefUser = String(sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_user_uid') || '').toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+        var SLA_VIS_STORAGE_KEY = _slaPrefUser ? ('jnt_ui_visibility_sla_v1__' + _slaPrefUser) : 'jnt_ui_visibility_sla_v1';
         var _slaPanelVisibility = { kpi: true, sheet: true, filter: true };
         try {
             var savedSlaVis = localStorage.getItem(SLA_VIS_STORAGE_KEY);
@@ -2255,10 +2259,26 @@
             var rawList = isOut ? (window._rawSLAOutbound || []) : (window._rawSLAReturn || []);
 
             var visibleVendors = (vScope && vScope.shortCode)
-                ? OFFICIAL_VENDORS.filter(function (v) { return v.key === vScope.shortCode; })
+                ? OFFICIAL_VENDORS.filter(function (v) { return v.key !== 'ALL' && (v.key === vScope.shortCode || isVendorMatch(vScope.fullName || vScope.shortCode, v.key)); })
                 : OFFICIAL_VENDORS;
             if (vScope && vScope.shortCode && visibleVendors.length === 0) {
                 visibleVendors = [{ key: vScope.shortCode, name: vScope.shortCode, fullName: vScope.fullName || vScope.shortCode }];
+            }
+            if (vScope && vScope.shortCode && visibleVendors.length === 1) {
+                window._currentVendorFilter = visibleVendors[0].key;
+                cur = visibleVendors[0].key;
+            }
+
+            // Sembunyikan tombol panah geser < > jika akun VENDOR (hanya 1 sheet vendor)
+            var sheetSection = document.getElementById('sla-section-sheet-vendor');
+            if (sheetSection) {
+                sheetSection.querySelectorAll('.excel-nav-arrow, .excel-scroll-btn').forEach(function (btn) {
+                    btn.style.display = visibleVendors.length <= 1 ? 'none' : '';
+                });
+                var subEl = sheetSection.querySelector('.excel-sheet-subtitle');
+                if (subEl && vScope && vScope.shortCode) {
+                    subEl.textContent = 'Menampilkan khusus sheet vendor Anda (' + visibleVendors[0].name + ')';
+                }
             }
 
             var html = visibleVendors.map(function (v) {
@@ -3818,6 +3838,67 @@
 
                 document.getElementById('modal-add-sla-return').classList.remove('hidden');
             };
+
+            // ── PASANG SMART AUTO-FILL (PASTE TEKS DI KOLOM MANA PUN -> AUTO ISI < 0,1 DETIK) ──
+            if (typeof JNTSmartAutoFill !== 'undefined' && typeof JNTSmartAutoFill.attachSmartAutoFillToModal === 'function') {
+                var applyDetectedVendorToModal = function (vendorKey, labelId, tagId, hiddenId) {
+                    var vScope = (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function')
+                        ? JNTFirebaseService.getActiveVendorScope()
+                        : null;
+                    // Role VENDOR tetap terkunci ke vendornya sendiri
+                    if (vScope && vScope.shortCode) return;
+                    var vObj = OFFICIAL_VENDORS.find(function (v) { return v.key === vendorKey; });
+                    if (!vObj) return;
+                    var lEl = document.getElementById(labelId);
+                    var tEl = document.getElementById(tagId);
+                    var hEl = document.getElementById(hiddenId);
+                    if (lEl) lEl.textContent = vObj.key + ' \u2014 ' + vObj.fullName;
+                    if (tEl) tEl.textContent = vObj.key;
+                    if (hEl) hEl.value = vObj.fullName;
+                };
+
+                JNTSmartAutoFill.attachSmartAutoFillToModal({
+                    modalId: 'modal-add-mobil-keluar',
+                    fields: {
+                        kodeTugas: 'sla-new-kode-tugas',
+                        platNomor: 'sla-new-plat',
+                        trip: 'sla-new-trip',
+                        driver1: 'sla-new-driver',
+                        driverPhone: 'sla-new-driver-phone',
+                        driver2: 'sla-new-driver2',
+                        driver2Phone: 'sla-new-driver2-phone',
+                        tanggal: 'sla-new-tanggal',
+                        totalAwb: 'sla-new-awb'
+                    },
+                    onVendorDetected: function (vKey) {
+                        applyDetectedVendorToModal(vKey, 'sla-modal-vendor-label', 'sla-modal-vendor-tag', 'sla-new-vendor');
+                    },
+                    onDateDetected: function (dtObj) {
+                        setWIBDateTimeFields('sla-new-tanggal', 'sla-new-jam', 'sla-new-menit', dtObj);
+                    }
+                });
+
+                JNTSmartAutoFill.attachSmartAutoFillToModal({
+                    modalId: 'modal-add-sla-return',
+                    fields: {
+                        kodeTugas: 'sla-ret-kode-balikan',
+                        platNomor: 'sla-ret-plat',
+                        trip: 'sla-ret-trip',
+                        driver1: 'sla-ret-driver',
+                        driverPhone: 'sla-ret-driver-phone',
+                        driver2: 'sla-ret-driver2',
+                        driver2Phone: 'sla-ret-driver2-phone',
+                        tanggal: 'sla-ret-tanggal',
+                        totalAwb: 'sla-ret-awb'
+                    },
+                    onVendorDetected: function (vKey) {
+                        applyDetectedVendorToModal(vKey, 'sla-ret-vendor-label', 'sla-ret-vendor-tag', 'sla-ret-vendor');
+                    },
+                    onDateDetected: function (dtObj) {
+                        setWIBDateTimeFields('sla-ret-tanggal', 'sla-ret-jam', 'sla-ret-menit', dtObj);
+                    }
+                });
+            }
 
             var formKeluar = document.getElementById('form-add-mobil-keluar');
             if (formKeluar) formKeluar.addEventListener('submit', async function (e) {

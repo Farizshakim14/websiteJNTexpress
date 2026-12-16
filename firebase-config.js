@@ -40,13 +40,10 @@ if (typeof firebase !== 'undefined') {
         } catch (err) {
             console.warn('Emulator connection failed:', err.message);
         }
-    } else if (window.db && typeof window.db.enablePersistence === 'function') {
-        // ⚡ KUOTA OPTIMIZATION: Aktifkan IndexedDB Cache Persistence lintas tab agar pindah halaman / refresh
-        // mengambil dokumen dari cache lokal IndexedDB dan hanya membaca dokumen yang berubah (delta reads).
-        window.db.enablePersistence({ synchronizeTabs: true }).catch((err) => {
-            console.debug('[FIRESTORE CACHE] Persistence notice:', err.code || err.message);
-        });
     }
+    // ✅ ISOLASI MULTI-TAB / MULTI-AKUN:
+    // Tidak mengaktifkan IndexedDB persistence lintas-tab ({ synchronizeTabs: true }) agar Tab 1 (mis. Admin)
+    // dan Tab 2 (mis. Vendor) memakai cache memori & sessionStorage masing-masing tanpa saling mencampur data.
 
     // ✅ NO ANONYMOUS AUTH — Returns current real (email/password) user saja.
     // Anonymous auth dihapus untuk mencegah spam akun di Firebase Auth.

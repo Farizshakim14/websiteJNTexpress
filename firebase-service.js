@@ -163,8 +163,9 @@ const JNTFirebaseService = {
             baseList = this._cachedSubData[colName];
         } else {
             try {
-                if (typeof localStorage !== 'undefined') {
-                    const raw = localStorage.getItem('jnt_cache_' + colName);
+                // ✅ ISOLASI PER-TAB: Gunakan sessionStorage agar cache koleksi Tab 1 (mis. Admin) tidak tercampur dengan Tab 2 (mis. Vendor)
+                if (typeof sessionStorage !== 'undefined') {
+                    const raw = sessionStorage.getItem('jnt_cache_' + colName);
                     if (raw) {
                         const parsed = JSON.parse(raw);
                         if (Array.isArray(parsed)) {
@@ -231,6 +232,15 @@ const JNTFirebaseService = {
         // agar menggunakan query terfilter .where('vendor', '==', ...) yang selaras dengan Firestore Security Rules
         if (normRole === 'VENDOR' && typeof this.refreshVendorScopedListeners === 'function') {
             this.refreshVendorScopedListeners();
+        }
+        if (typeof window !== 'undefined') {
+            try {
+                if (typeof window.renderVendorTabs === 'function') window.renderVendorTabs();
+                if (typeof window.renderMonVendorTabs === 'function') window.renderMonVendorTabs();
+                if (typeof window.dispatchEvent === 'function') {
+                    window.dispatchEvent(new CustomEvent('jnt_auth_profile_verified', { detail: this._verifiedAuthProfile }));
+                }
+            } catch (_) { }
         }
     },
 
@@ -447,10 +457,10 @@ const JNTFirebaseService = {
         if (this._lsWriteTimers[colName]) clearTimeout(this._lsWriteTimers[colName]);
         this._lsWriteTimers[colName] = setTimeout(() => {
             try {
-                if (typeof localStorage !== 'undefined') {
-                    // Bersihkan seluruh foto / base64 sebelum menulis ke localStorage di idle frame
+                if (typeof sessionStorage !== 'undefined') {
+                    // Bersihkan seluruh foto / base64 sebelum menulis ke sessionStorage (terisolasi per-tab & per-akun)
                     const storageSafeList = this._stripPhotosForLocalStorage(this._cachedSubData[colName] || cleanList);
-                    localStorage.setItem('jnt_cache_' + colName, JSON.stringify(storageSafeList));
+                    sessionStorage.setItem('jnt_cache_' + colName, JSON.stringify(storageSafeList));
                 }
             } catch (_) { }
         }, 180);
@@ -1058,12 +1068,12 @@ const JNTFirebaseService = {
 
         // Bersihkan karakter kutip, tab, kurung, nama hari, dan label zona waktu (WIB/WITA/WIT) dari hasil copy-paste
         s = s.replace(/^["'\[\(\s]+|["'\]\)\s]+$/g, '')
-             .replace(/[\t\r\n]+/g, ' ')
-             .replace(/^(?:senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|ahad|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*,\s*/i, '')
-             .replace(/\b(?:pukul|pkl\.?|jam)\s+/gi, '')
-             .replace(/\s*\(?\b(?:WIB|WITA|WIT|UTC\+7|GMT\+7)\b\)?/gi, '')
-             .replace(/\s+/g, ' ')
-             .trim();
+            .replace(/[\t\r\n]+/g, ' ')
+            .replace(/^(?:senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|ahad|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*,\s*/i, '')
+            .replace(/\b(?:pukul|pkl\.?|jam)\s+/gi, '')
+            .replace(/\s*\(?\b(?:WIB|WITA|WIT|UTC\+7|GMT\+7)\b\)?/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
 
         // Cek jika string adalah angka serial Excel murni (misal "46324.72222")
         if (/^\d{5}(?:\.\d+)?$/.test(s)) {
@@ -1403,7 +1413,7 @@ const JNTFirebaseService = {
         if (kodeBalikan) set.add(String(kodeBalikan).trim());
         try {
             if (typeof localStorage !== 'undefined') {
-                const arr = Array.from(set).slice(-3000);
+                const arr = Array.from(set).slice(-15000);
                 localStorage.setItem('jnt_deleted_trip_ids', JSON.stringify(arr));
             }
         } catch (_) { }
@@ -1485,35 +1495,30 @@ const JNTFirebaseService = {
                 targets.forEach(t => this._hostingArchiveStore[col].delete(t));
             }
 
-            // 4. Tulis langsung ke localStorage secara sinkron agar tidak pernah hidup kembali
+            // 4. Bersihkan langsung dari sessionStorage & localStorage secara sinkron agar tidak pernah hidup kembali saat refresh
+            const filterParsedList = (rawStr) => {
+                if (!rawStr) return null;
+                const parsed = JSON.parse(rawStr);
+                if (!Array.isArray(parsed)) return null;
+                return parsed.filter(i => {
+                    if (!i) return false;
+                    const id = String(i.kodeTugas || i.kodeTugasBalikan || i.id || i._docId || '').trim();
+                    const asal = String(i.kodeTugasAsal || '').trim();
+                    return !targets.has(id) && !targets.has(asal);
+                });
+            };
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    const filteredSess = filterParsedList(sessionStorage.getItem('jnt_cache_' + col));
+                    if (filteredSess) sessionStorage.setItem('jnt_cache_' + col, JSON.stringify(filteredSess));
+                }
+            } catch (_) { }
             try {
                 if (typeof localStorage !== 'undefined') {
-                    const rawCache = localStorage.getItem('jnt_cache_' + col);
-                    if (rawCache) {
-                        const parsed = JSON.parse(rawCache);
-                        if (Array.isArray(parsed)) {
-                            const filtered = parsed.filter(i => {
-                                if (!i) return false;
-                                const id = String(i.kodeTugas || i.kodeTugasBalikan || i.id || i._docId || '').trim();
-                                const asal = String(i.kodeTugasAsal || '').trim();
-                                return !targets.has(id) && !targets.has(asal);
-                            });
-                            localStorage.setItem('jnt_cache_' + col, JSON.stringify(filtered));
-                        }
-                    }
-                    const rawArch = localStorage.getItem('jnt_host_arch_' + col);
-                    if (rawArch) {
-                        const parsedArch = JSON.parse(rawArch);
-                        if (Array.isArray(parsedArch)) {
-                            const filteredArch = parsedArch.filter(i => {
-                                if (!i) return false;
-                                const id = String(i.kodeTugas || i.kodeTugasBalikan || i.id || i._docId || '').trim();
-                                const asal = String(i.kodeTugasAsal || '').trim();
-                                return !targets.has(id) && !targets.has(asal);
-                            });
-                            localStorage.setItem('jnt_host_arch_' + col, JSON.stringify(filteredArch));
-                        }
-                    }
+                    const filteredLocal = filterParsedList(localStorage.getItem('jnt_cache_' + col));
+                    if (filteredLocal) localStorage.setItem('jnt_cache_' + col, JSON.stringify(filteredLocal));
+                    const filteredArch = filterParsedList(localStorage.getItem('jnt_host_arch_' + col));
+                    if (filteredArch) localStorage.setItem('jnt_host_arch_' + col, JSON.stringify(filteredArch));
                 }
             } catch (_) { }
         });
@@ -1640,6 +1645,7 @@ const JNTFirebaseService = {
                 await this.deleteDoc('sla_return', targetAsal).catch(() => { });
                 await this.deleteDoc('sla_roundtrip', targetAsal).catch(() => { });
             }
+            await this.deleteTripsBatchFromHostingArchive([[targetAsal, targetBalik]], true).catch(() => { });
 
             await this.logAuditEvent({
                 waktu: new Date().toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }),
@@ -1677,9 +1683,9 @@ const JNTFirebaseService = {
 
         const activeRole = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_user_role') : '') || '';
         const normRole = this.normalizeRole ? this.normalizeRole(activeRole) : activeRole.toUpperCase();
-        const allowedDeleteRoles = new Set(['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR']);
+        const allowedDeleteRoles = new Set(['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR', 'STAFF_VEHICLE_DISPATCH']);
         if (!allowedDeleteRoles.has(normRole)) {
-            throw new Error('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT yang diizinkan menghapus data perjalanan.');
+            throw new Error('⛔ Akses Ditolak: Hanya ADMIN / SUPERVISOR / MANAGEMENT / STAFF DISPATCH yang diizinkan menghapus data perjalanan.');
         }
 
         if (this._autoArchiveTimer) {
@@ -1697,30 +1703,30 @@ const JNTFirebaseService = {
             if (r.id) returnLookup.set(r.id, r);
         });
 
-        const TRIPS_PER_BATCH = 55; // 55 x max 7 ops = 385 ops (< 500 batas WriteBatch Firestore)
+        // ⚡ STABILITY FIX: Perkecil ukuran batch dari 55 trip (~330 ops, rawan timeout 25 detik)
+        // menjadi 10 trip (~50-60 ops, selesai 1-3 detik) + timeout 40 detik + retry sub-chunk 5 trip jika jaringan lambat.
+        const TRIPS_PER_BATCH = 10;
         let deletedCount = 0;
         let errorCount = 0;
         const errors = [];
         const failedCodes = [];
 
-        for (let start = 0; start < cleanCodes.length; start += TRIPS_PER_BATCH) {
-            const chunk = cleanCodes.slice(start, start + TRIPS_PER_BATCH);
-            const batchOps = [];
-            const archivePairs = [];
-
-            chunk.forEach(kode => {
+        const buildOpsForChunk = (subChunk) => {
+            const ops = [];
+            const pairs = [];
+            subChunk.forEach(kode => {
                 const retDoc = returnLookup.get(kode) || null;
                 if (isReturn) {
                     const targetAsal = (retDoc && (retDoc.kodeTugasAsal || retDoc.id)) || kode;
                     const targetBalik = (retDoc && (retDoc.kodeTugasBalikan || retDoc.kodeBalikan)) || kode;
                     this._markTripAsDeleted(targetBalik);
                     this._purgeTripFromAllLocalCachesImmediate(targetBalik);
-                    if (targetBalik) batchOps.push({ type: 'delete', colName: 'monitoring_4h', docId: targetBalik });
+                    if (targetBalik) ops.push({ type: 'delete', colName: 'monitoring_4h', docId: targetBalik });
                     if (targetAsal) {
-                        batchOps.push({ type: 'delete', colName: 'sla_return', docId: targetAsal });
-                        batchOps.push({ type: 'delete', colName: 'sla_roundtrip', docId: targetAsal });
+                        ops.push({ type: 'delete', colName: 'sla_return', docId: targetAsal });
+                        ops.push({ type: 'delete', colName: 'sla_roundtrip', docId: targetAsal });
                     }
-                    archivePairs.push([targetAsal, targetBalik]);
+                    pairs.push([targetAsal, targetBalik]);
                 } else {
                     const linkedBalikan = (retDoc && (retDoc.kodeTugasBalikan || retDoc.kodeBalikan)) || `${kode}-RET`;
                     const linkedAsal = (retDoc && retDoc.kodeTugasAsal) || kode;
@@ -1729,7 +1735,7 @@ const JNTFirebaseService = {
                     this._purgeTripFromAllLocalCachesImmediate(kode, linkedBalikan);
                     if (linkedAsal && linkedAsal !== kode) this._purgeTripFromAllLocalCachesImmediate(linkedAsal, linkedBalikan);
 
-                    batchOps.push(
+                    ops.push(
                         { type: 'delete', colName: 'sla_outbound', docId: kode },
                         { type: 'delete', colName: 'monitoring_4h', docId: kode },
                         { type: 'delete', colName: 'sla_return', docId: kode },
@@ -1737,30 +1743,48 @@ const JNTFirebaseService = {
                         { type: 'delete', colName: 'incoming', docId: kode }
                     );
                     if (linkedBalikan && linkedBalikan !== kode) {
-                        batchOps.push({ type: 'delete', colName: 'monitoring_4h', docId: linkedBalikan });
+                        ops.push({ type: 'delete', colName: 'monitoring_4h', docId: linkedBalikan });
                     }
                     if (linkedAsal && linkedAsal !== kode) {
-                        batchOps.push(
+                        ops.push(
                             { type: 'delete', colName: 'sla_return', docId: linkedAsal },
                             { type: 'delete', colName: 'sla_roundtrip', docId: linkedAsal }
                         );
                     }
-                    archivePairs.push([kode, linkedBalikan]);
+                    pairs.push([kode, linkedBalikan]);
                 }
             });
+            return { ops, pairs };
+        };
 
+        const commitDeleteChunkWithRetry = async (subChunk) => {
+            const { ops, pairs } = buildOpsForChunk(subChunk);
             try {
-                await this.commitAtomicBatch(batchOps, 25000);
-                // Hapus arsip hosting di latar belakang
-                Promise.all(
-                    archivePairs.map(([k1, k2]) => this.deleteTripFromHostingArchive(k1, k2).catch(() => { }))
-                ).catch(() => { });
-                deletedCount += chunk.length;
+                await this.commitAtomicBatch(ops, 40000);
+                // ✅ WAJIB AWAIT 1x atomic delete_batch ke trip_archive.php di Hosting cPanel!
+                // Mencegah ribuan trip hidup kembali (naik lagi) dari arsip Hosting setelah refresh halaman.
+                await this.deleteTripsBatchFromHostingArchive(pairs, isReturn).catch(() => { });
+                deletedCount += subChunk.length;
+                return;
             } catch (err) {
-                errorCount += chunk.length;
-                errors.push(err.message || String(err));
-                failedCodes.push(...chunk);
+                const msg = String(err && err.message || err || '');
+                const isPermDenied = /permission|akses ditolak|unauthorized/i.test(msg);
+                // Jika gagal karena timeout/jaringan & chunk masih > 3 trip, pecah jadi 2 sub-batch kecil dan coba ulang sekali
+                if (!isPermDenied && subChunk.length > 3) {
+                    const mid = Math.ceil(subChunk.length / 2);
+                    await commitDeleteChunkWithRetry(subChunk.slice(0, mid));
+                    await commitDeleteChunkWithRetry(subChunk.slice(mid));
+                    return;
+                }
+                errorCount += subChunk.length;
+                errors.push(msg);
+                failedCodes.push(...subChunk);
             }
+        };
+
+        for (let start = 0; start < cleanCodes.length; start += TRIPS_PER_BATCH) {
+            const chunk = cleanCodes.slice(start, start + TRIPS_PER_BATCH);
+            await commitDeleteChunkWithRetry(chunk);
 
             if (typeof onProgress === 'function') {
                 onProgress({
@@ -2401,6 +2425,86 @@ const JNTFirebaseService = {
             }
         } catch (err) {
             console.debug('[HOSTING ARCHIVE] save batch fallback notice:', err.message);
+        }
+        return false;
+    },
+
+    async deleteTripsBatchFromHostingArchive(pairs = [], isReturnOnly = false) {
+        if (!Array.isArray(pairs) || pairs.length === 0) return false;
+        this._hydrateHostingArchiveFromLocalCache();
+        const targetSet = new Set();
+        const monReturnSet = new Set();
+        pairs.forEach(pair => {
+            if (Array.isArray(pair)) {
+                const asalC = String(pair[0] || '').trim();
+                const balikC = String(pair[1] || '').trim();
+                if (isReturnOnly) {
+                    if (asalC) targetSet.add(asalC);
+                    if (balikC) {
+                        targetSet.add(balikC);
+                        monReturnSet.add(balikC);
+                    }
+                } else {
+                    pair.forEach(c => {
+                        const clean = String(c || '').trim();
+                        if (clean) {
+                            targetSet.add(clean);
+                            targetSet.add(`${clean}-RET`);
+                        }
+                    });
+                }
+            } else {
+                const clean = String(pair || '').trim();
+                if (clean) {
+                    targetSet.add(clean);
+                    if (isReturnOnly) monReturnSet.add(clean);
+                    else targetSet.add(`${clean}-RET`);
+                }
+            }
+        });
+        if (targetSet.size === 0) return false;
+
+        const targetCols = isReturnOnly
+            ? ['sla_return', 'sla_roundtrip', 'monitoring_4h']
+            : ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'];
+
+        targetCols.forEach(col => {
+            const activeSet = (isReturnOnly && col === 'monitoring_4h') ? monReturnSet : targetSet;
+            const map = this._hostingArchiveStore[col];
+            if (map instanceof Map && activeSet.size > 0) {
+                for (const [mapKey, doc] of Array.from(map.entries())) {
+                    const k1 = doc ? String(doc.kodeTugas || '').trim() : '';
+                    const k2 = doc ? String(doc.kodeTugasBalikan || '').trim() : '';
+                    const asal = doc ? String(doc.kodeTugasAsal || '').trim() : '';
+                    const id = doc ? String(doc.id || '').trim() : '';
+                    if (activeSet.has(String(mapKey).trim())
+                        || (k1 && activeSet.has(k1))
+                        || (k2 && activeSet.has(k2))
+                        || ((!isReturnOnly || col !== 'monitoring_4h') && asal && activeSet.has(asal))
+                        || (id && activeSet.has(id))) {
+                        map.delete(mapKey);
+                    }
+                }
+                this._persistHostingArchiveToLocalCache(col);
+            }
+        });
+
+        try {
+            if (typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http')) {
+                const headers = await this._getHostingAuthHeaders(true);
+                const CHUNK = 200;
+                for (let i = 0; i < pairs.length; i += CHUNK) {
+                    const slice = pairs.slice(i, i + CHUNK);
+                    await fetch('trip_archive.php', {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({ action: 'delete_batch', isReturn: Boolean(isReturnOnly), pairs: slice })
+                    });
+                }
+                return true;
+            }
+        } catch (err) {
+            console.debug('[HOSTING ARCHIVE] delete_batch notice:', err.message);
         }
         return false;
     },
@@ -4587,8 +4691,9 @@ const JNTFirebaseService = {
                     if (parsed && typeof parsed === 'object') {
                         Object.entries(parsed).forEach(([rawKey, val]) => {
                             if (!val || typeof val !== 'object') return;
+                            if (rawKey === this._ROUTE_SLA_AGGREGATE_DOC_ID || val._isRouteSlaAggregate) return;
                             const normCode = this.normalizeKontainerToFuso(String(val.code || rawKey || '').toUpperCase().trim());
-                            if (!normCode) return;
+                            if (!normCode || normCode === this._ROUTE_SLA_AGGREGATE_DOC_ID) return;
                             map[normCode] = { ...val, code: normCode };
                         });
                     }
@@ -4628,14 +4733,121 @@ const JNTFirebaseService = {
     },
 
     _ROUTE_SLA_SYNC_TS_KEY: 'jnt_route_sla_synced_at_v1',
+    _ROUTE_SLA_AGGREGATE_DOC_ID: '__route_sla_overrides_snapshot__',
+    _routeSlaRealtimeUnsub: null,
+
+    _normalizeRouteSLAOverridesMap(rawMap) {
+        const clean = {};
+        if (!rawMap || typeof rawMap !== 'object') return clean;
+        Object.entries(rawMap).forEach(([rawKey, val]) => {
+            if (!val || typeof val !== 'object') return;
+            if (rawKey === this._ROUTE_SLA_AGGREGATE_DOC_ID || val._isRouteSlaAggregate) return;
+            const code = this.normalizeKontainerToFuso(String(val.code || rawKey || '').toUpperCase().trim());
+            if (!code || code === this._ROUTE_SLA_AGGREGATE_DOC_ID) return;
+            clean[code] = {
+                tlc: String(val.tlc || code.split(' ')[0] || '').toUpperCase().trim(),
+                code,
+                outbound: val.outbound || val.outboundHHMM || this.formatHoursToHHMM(val.targetSLAOutboundHours),
+                return: val.return || val.returnHHMM || val.outbound || this.formatHoursToHHMM(val.targetSLAReturnHours ?? val.targetSLAOutboundHours),
+                roundtrip: val.roundtrip || val.roundtripHHMM || this.formatHoursToHHMM(val.targetSLARoundtripHours ?? ((val.targetSLAOutboundHours || 0) * 2)),
+                spareMinutes: Number(val.spareMinutes) || 0,
+                effectiveFrom: val.effectiveFrom || '',
+                slaHistory: Array.isArray(val.slaHistory) ? val.slaHistory : [],
+                isCustom: true,
+                updatedAt: val.updatedAt || ''
+            };
+        });
+        return clean;
+    },
+
+    _applyAuthoritativeRouteSLAOverrides(nextOverridesMap, meta = {}) {
+        const cleanNext = this._normalizeRouteSLAOverridesMap(nextOverridesMap);
+        let prevRaw = '{}';
+        try {
+            if (typeof localStorage !== 'undefined') {
+                prevRaw = localStorage.getItem(this._ROUTE_SLA_STORAGE_KEY) || '{}';
+            }
+        } catch (_) { }
+        const nextRaw = JSON.stringify(cleanNext);
+        const changed = prevRaw !== nextRaw;
+        this._persistRouteSLAOverridesMap(cleanNext);
+        if (changed && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('jnt_route_sla_updated', { detail: { ...meta, count: Object.keys(cleanNext).length } }));
+            window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { collection: 'master_trips' } }));
+        }
+        return changed;
+    },
 
     /**
-     * ⚡ KUOTA OPTIMIZATION: Sinkronisasi ringan 1x .get() khusus rute kustom (0 onSnapshot listener!)
-     * dengan cache TTL 15 menit di localStorage agar lintas perangkat tetap sinkron tanpa membebani kuota Firestore.
+     * ⚡ REAL-TIME 1-DOC ROUTE SLA SYNC (Lintas Akun & Lintas Komputer < 1 Detik, Cuma 1 Read!)
+     * Mendengarkan 1 dokumen agregat `master_trips/__route_sla_overrides_snapshot__` (bukan 91 dokumen)
+     * sehingga perubahan atau reset Estimasi SLA oleh Admin langsung tersinkron ke semua akun & perangkat
+     * tanpa menunggu jeda 15 menit dan tanpa membebani kuota Firestore.
+     */
+    subscribeRouteSLAOverridesRealtime() {
+        if (typeof window === 'undefined' || !window.db) return null;
+        if (this._routeSlaRealtimeUnsub) return this._routeSlaRealtimeUnsub;
+
+        let activeUnsub = null;
+        let authUnsub = null;
+        let fallbackTriggered = false;
+
+        const attach = () => {
+            if (!window.db || activeUnsub) return;
+            try {
+                activeUnsub = window.db.collection('master_trips').doc(this._ROUTE_SLA_AGGREGATE_DOC_ID).onSnapshot((snap) => {
+                    if (snap && snap.exists) {
+                        const data = snap.data() || {};
+                        const overrides = (data.overrides && typeof data.overrides === 'object') ? data.overrides : {};
+                        this._applyAuthoritativeRouteSLAOverrides(overrides, { fromCloudRealtime: true, version: data.version || 0 });
+                    } else if (!fallbackTriggered) {
+                        fallbackTriggered = true;
+                        this.syncRouteSLAOverridesFromCloud(false).catch(() => { });
+                    }
+                }, (err) => {
+                    console.debug('[ROUTE SLA REALTIME] Snapshot notice:', err.code || err.message);
+                });
+            } catch (e) {
+                console.debug('[ROUTE SLA REALTIME] Attach notice:', e.message);
+            }
+        };
+
+        if (window.auth && !window.auth.currentUser) {
+            let started = false;
+            const startOnce = () => {
+                if (started) return;
+                started = true;
+                if (typeof authUnsub === 'function') { try { authUnsub(); } catch (_) { } authUnsub = null; }
+                attach();
+            };
+            authUnsub = window.auth.onAuthStateChanged((u) => {
+                if (u && !u.isAnonymous) startOnce();
+            });
+            setTimeout(startOnce, 2500);
+        } else {
+            attach();
+        }
+
+        const cleanup = () => {
+            if (typeof activeUnsub === 'function') { try { activeUnsub(); } catch (_) { } activeUnsub = null; }
+            if (typeof authUnsub === 'function') { try { authUnsub(); } catch (_) { } authUnsub = null; }
+            if (this._routeSlaRealtimeUnsub === cleanup) this._routeSlaRealtimeUnsub = null;
+        };
+        this._routeSlaRealtimeUnsub = cleanup;
+        if (typeof window.addEventListener === 'function') {
+            window.addEventListener('pagehide', cleanup, { once: true });
+            window.addEventListener('beforeunload', cleanup, { once: true });
+        }
+        return cleanup;
+    },
+
+    /**
+     * ⚡ KUOTA OPTIMIZATION: Prioritaskan 1x .get() dokumen agregat `__route_sla_overrides_snapshot__`
+     * (1 Read saja, mencakup edit & reset!), fallback ke query legacy `_isCustomSlaConfig` jika dokumen agregat belum ada.
      */
     async syncRouteSLAOverridesFromCloud(force = false) {
         if (!window.db) return false;
-        const TTL_MS = 15 * 60 * 1000; // 15 menit
+        const TTL_MS = 15 * 60 * 1000;
         try {
             if (!force && typeof localStorage !== 'undefined') {
                 const lastSync = Number(localStorage.getItem(this._ROUTE_SLA_SYNC_TS_KEY) || '0');
@@ -4646,12 +4858,21 @@ const JNTFirebaseService = {
         } catch (_) { }
 
         try {
+            const aggSnap = await window.db.collection('master_trips').doc(this._ROUTE_SLA_AGGREGATE_DOC_ID).get();
+            if (aggSnap && aggSnap.exists) {
+                const data = aggSnap.data() || {};
+                const overrides = (data.overrides && typeof data.overrides === 'object') ? data.overrides : {};
+                return this._applyAuthoritativeRouteSLAOverrides(overrides, { fromCloudSync: true, version: data.version || 0 });
+            }
+
             const snap = await window.db.collection('master_trips').where('_isCustomSlaConfig', '==', true).get();
             const mergedOverrides = this.getRouteSLAOverridesMap();
             let changed = false;
             const cloudDocs = [];
             snap.forEach(d => {
+                if (d.id === this._ROUTE_SLA_AGGREGATE_DOC_ID) return;
                 const doc = { id: d.id, ...d.data() };
+                if (doc._isRouteSlaAggregate) return;
                 cloudDocs.push(doc);
                 const code = this.normalizeKontainerToFuso(String(doc.code || doc.id || '').toUpperCase().trim());
                 if (!code) return;
@@ -4959,6 +5180,23 @@ const JNTFirebaseService = {
 
         this._persistRouteSLAOverridesMap(overrides);
 
+        // Simpan juga 1 dokumen agregat agar semua akun/perangkat lain langsung terima update real-time (< 1 detik, cuma 1 Read!)
+        const aggPayload = {
+            id: this._ROUTE_SLA_AGGREGATE_DOC_ID,
+            _isRouteSlaAggregate: true,
+            version: Date.now(),
+            overrides,
+            updatedAt: new Date().toISOString(),
+            updatedBy: (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || 'Admin'
+        };
+        batchOps.push({
+            type: 'set',
+            colName: 'master_trips',
+            docId: this._ROUTE_SLA_AGGREGATE_DOC_ID,
+            data: aggPayload,
+            merge: false
+        });
+
         if (window.db && batchOps.length > 0) {
             const CHUNK = 150;
             for (let i = 0; i < batchOps.length; i += CHUNK) {
@@ -4975,6 +5213,7 @@ const JNTFirebaseService = {
         savedDocs.forEach(doc => {
             this.saveMasterDataToHosting('master_trips', doc.code, doc, false).catch(() => { });
         });
+        this.saveMasterDataToHosting('master_trips', this._ROUTE_SLA_AGGREGATE_DOC_ID, aggPayload, false).catch(() => { });
 
         await this.logAuditEvent({
             waktu: this.formatStandardDateTime(),
@@ -5020,12 +5259,28 @@ const JNTFirebaseService = {
         });
 
         this._persistRouteSLAOverridesMap(overrides);
+        const aggResetPayload = {
+            id: this._ROUTE_SLA_AGGREGATE_DOC_ID,
+            _isRouteSlaAggregate: true,
+            version: Date.now(),
+            overrides,
+            updatedAt: new Date().toISOString(),
+            updatedBy: (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || 'Admin'
+        };
+        batchOps.push({
+            type: 'set',
+            colName: 'master_trips',
+            docId: this._ROUTE_SLA_AGGREGATE_DOC_ID,
+            data: aggResetPayload,
+            merge: false
+        });
         if (window.db && batchOps.length > 0) {
             const CHUNK = 150;
             for (let i = 0; i < batchOps.length; i += CHUNK) {
                 await this.commitAtomicBatch(batchOps.slice(i, i + CHUNK), 25000).catch(() => { });
             }
         }
+        this.saveMasterDataToHosting('master_trips', this._ROUTE_SLA_AGGREGATE_DOC_ID, aggResetPayload, false).catch(() => { });
 
         // Bersihkan juga cache localStore master_trips untuk kode yang direset
         const cur = this.getLocalStore('master_trips') || [];
@@ -5299,9 +5554,12 @@ const JNTFirebaseService = {
 
     subscribeMasterTrips(callback) {
         return this.createSub('master_trips', (list) => {
+            const visibleList = (Array.isArray(list) ? list : []).filter(doc =>
+                doc && doc.id !== this._ROUTE_SLA_AGGREGATE_DOC_ID && !doc._isRouteSlaAggregate
+            );
             try {
                 const overrides = {};
-                (Array.isArray(list) ? list : []).forEach(doc => {
+                visibleList.forEach(doc => {
                     if (!doc || !doc._isCustomSlaConfig) return;
                     const code = this.normalizeKontainerToFuso(String(doc.code || doc.id || '').toUpperCase().trim());
                     if (!code) return;
@@ -5312,6 +5570,8 @@ const JNTFirebaseService = {
                         return: doc.returnHHMM || this.formatHoursToHHMM(doc.targetSLAReturnHours ?? doc.targetSLAOutboundHours),
                         roundtrip: doc.roundtripHHMM || this.formatHoursToHHMM(doc.targetSLARoundtripHours ?? ((doc.targetSLAOutboundHours || 0) * 2)),
                         spareMinutes: Number(doc.spareMinutes) || 0,
+                        effectiveFrom: doc.effectiveFrom || '',
+                        slaHistory: Array.isArray(doc.slaHistory) ? doc.slaHistory : [],
                         isCustom: true,
                         updatedAt: doc.updatedAt || ''
                     };
@@ -5326,7 +5586,7 @@ const JNTFirebaseService = {
                     }
                 }
             } catch (_) { }
-            if (typeof callback === 'function') callback(list);
+            if (typeof callback === 'function') callback(visibleList);
         });
     },
 
@@ -5388,7 +5648,165 @@ const JNTFirebaseService = {
     },
 
     subscribeMasterReasons(callback) {
-        return this.createSub('master_reasons', callback);
+        return this.createSub('master_reasons', (list) => {
+            const clean = (Array.isArray(list) ? list : []).filter(item =>
+                item && item.id !== '__system_general_settings__' && !item._isSystemGeneralSettings
+            );
+            if (typeof callback === 'function') callback(clean);
+        });
+    },
+
+    // ----------------------------------------------------
+    // 2c. GLOBAL SYSTEM GENERAL SETTINGS (CLOUD FIRESTORE + HOSTING SYNC)
+    // Menyimpan Nama Sistem, Perusahaan, Alamat, Zona Waktu, Format Waktu, Format Tanggal & Bahasa
+    // di dokumen 'master_reasons/__system_general_settings__' (read: semua role, write: Admin/Management/SPV)
+    // agar seluruh akun & perangkat di komputer/HP lain otomatis tersinkronisasi!
+    // ----------------------------------------------------
+    _SYSTEM_GENERAL_SETTINGS_DOC_ID: '__system_general_settings__',
+    _SYSTEM_GENERAL_SETTINGS_KEY: 'jnt_system_general_settings_v1',
+    _SYSTEM_GENERAL_SETTINGS_TS_KEY: 'jnt_system_general_settings_ts_v1',
+
+    DEFAULT_SYSTEM_GENERAL_SETTINGS: {
+        systemName: 'Transportation Monitoring System',
+        companyName: 'J&T Express',
+        address: 'Jl. Raya Bandara Soekarno-Hatta No.1, Tangerang, Banten',
+        timezone: 'Asia/Jakarta',
+        timeFormat: '24h',
+        dateFormat: 'dd/mm/yyyy',
+        language: 'id'
+    },
+
+    _normalizeSystemGeneralSettings(raw) {
+        const d = this.DEFAULT_SYSTEM_GENERAL_SETTINGS;
+        const src = (raw && typeof raw === 'object') ? raw : {};
+        const validTz = ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura'];
+        const validTf = ['24h', '12h'];
+        const validDf = ['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd'];
+        const validLang = ['id', 'en'];
+        return {
+            systemName: String(src.systemName || d.systemName).trim() || d.systemName,
+            companyName: String(src.companyName || d.companyName).trim() || d.companyName,
+            address: String(src.address || d.address).trim() || d.address,
+            timezone: validTz.includes(src.timezone) ? src.timezone : d.timezone,
+            timeFormat: validTf.includes(src.timeFormat) ? src.timeFormat : d.timeFormat,
+            dateFormat: validDf.includes(src.dateFormat) ? src.dateFormat : d.dateFormat,
+            language: validLang.includes(src.language) ? src.language : d.language,
+            updatedAt: src.updatedAt || '',
+            updatedBy: src.updatedBy || ''
+        };
+    },
+
+    getSystemGeneralSettings() {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const raw = localStorage.getItem(this._SYSTEM_GENERAL_SETTINGS_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object') {
+                        return this._normalizeSystemGeneralSettings(parsed);
+                    }
+                }
+            }
+        } catch (_) { }
+        return this._normalizeSystemGeneralSettings(null);
+    },
+
+    async syncSystemGeneralSettingsFromCloud(force = false) {
+        const TTL_MS = 5 * 60 * 1000; // 5 menit (hemat kuota, 1 doc .get() ringan)
+        try {
+            if (!force && typeof localStorage !== 'undefined') {
+                const lastTs = Number(localStorage.getItem(this._SYSTEM_GENERAL_SETTINGS_TS_KEY) || '0');
+                if (lastTs > 0 && (Date.now() - lastTs) < TTL_MS) {
+                    return this.getSystemGeneralSettings();
+                }
+            }
+        } catch (_) { }
+
+        let cloudData = null;
+        if (typeof window !== 'undefined' && window.db) {
+            try {
+                // Tunggu Firebase Auth siap jika belum ter-restore
+                if (window.auth && !window.auth.currentUser) {
+                    await new Promise((res) => {
+                        let done = false;
+                        const finish = () => { if (!done) { done = true; clearTimeout(t); if (typeof u === 'function') u(); res(); } };
+                        const t = setTimeout(finish, 2000);
+                        const u = window.auth.onAuthStateChanged((usr) => { if (usr && !usr.isAnonymous) finish(); });
+                    });
+                }
+                if (!window.auth || (window.auth.currentUser && !window.auth.currentUser.isAnonymous)) {
+                    const snap = await window.db.collection('master_reasons').doc(this._SYSTEM_GENERAL_SETTINGS_DOC_ID).get();
+                    if (snap && snap.exists) {
+                        cloudData = snap.data();
+                    }
+                }
+            } catch (err) {
+                console.debug('[SYSTEM SETTINGS] Firestore read notice:', err.code || err.message);
+            }
+        }
+
+        // Fallback baca dari arsip master_reasons di Hosting jika belum ada di Firestore
+        if (!cloudData && this._hostingArchiveStore && this._hostingArchiveStore.master_reasons) {
+            const fromHost = this._hostingArchiveStore.master_reasons.get(this._SYSTEM_GENERAL_SETTINGS_DOC_ID);
+            if (fromHost) cloudData = fromHost;
+        }
+
+        const normalized = cloudData ? this._normalizeSystemGeneralSettings(cloudData) : this.getSystemGeneralSettings();
+        try {
+            if (typeof localStorage !== 'undefined') {
+                if (cloudData) {
+                    localStorage.setItem(this._SYSTEM_GENERAL_SETTINGS_KEY, JSON.stringify(normalized));
+                }
+                localStorage.setItem(this._SYSTEM_GENERAL_SETTINGS_TS_KEY, String(Date.now()));
+            }
+        } catch (_) { }
+
+        if (cloudData && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('jnt_system_general_settings_updated', { detail: normalized }));
+        }
+        return normalized;
+    },
+
+    async saveSystemGeneralSettings(settingsInput) {
+        const role = this.getVerifiedRole ? this.getVerifiedRole() : '';
+        const allowedWriters = new Set(['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR']);
+        if (!allowedWriters.has(role)) {
+            throw new Error('⛔ Akses Ditolak: Hanya Admin / Management / Supervisor yang dapat mengubah Informasi Sistem global.');
+        }
+
+        const operator = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || 'Admin';
+        const payload = {
+            ...this._normalizeSystemGeneralSettings(settingsInput),
+            id: this._SYSTEM_GENERAL_SETTINGS_DOC_ID,
+            _isSystemGeneralSettings: true,
+            updatedAt: new Date().toISOString(),
+            updatedBy: operator
+        };
+
+        if (typeof window !== 'undefined' && window.db) {
+            await this._withFirestoreTimeout(
+                window.db.collection('master_reasons').doc(this._SYSTEM_GENERAL_SETTINGS_DOC_ID).set(payload, { merge: true }),
+                'Simpan Informasi Sistem ke Cloud',
+                15000
+            );
+        }
+
+        // Backup juga ke Hosting cPanel (master_data.php)
+        if (typeof this.saveMasterDataToHosting === 'function') {
+            this.saveMasterDataToHosting('master_reasons', this._SYSTEM_GENERAL_SETTINGS_DOC_ID, payload, false).catch(() => { });
+        }
+
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(this._SYSTEM_GENERAL_SETTINGS_KEY, JSON.stringify(payload));
+                localStorage.setItem(this._SYSTEM_GENERAL_SETTINGS_TS_KEY, String(Date.now()));
+            }
+        } catch (_) { }
+
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('jnt_system_general_settings_updated', { detail: payload }));
+        }
+        return payload;
     },
 
     async saveMasterReason(reasonData) {
@@ -7884,6 +8302,15 @@ const JNTFirebaseService = {
             this._persistHostingArchiveToLocalCache('troubles');
         }
         try {
+            if (typeof sessionStorage !== 'undefined') {
+                const rawSess = sessionStorage.getItem('jnt_cache_troubles');
+                if (rawSess) {
+                    const arr = JSON.parse(rawSess);
+                    if (Array.isArray(arr)) {
+                        sessionStorage.setItem('jnt_cache_troubles', JSON.stringify(arr.filter(matchRemoved)));
+                    }
+                }
+            }
             if (typeof localStorage !== 'undefined') {
                 const rawCache = localStorage.getItem('jnt_cache_troubles');
                 if (rawCache) {
@@ -9382,8 +9809,8 @@ const JNTFirebaseService = {
 
     _readNotifSnapshot() {
         try {
-            if (typeof localStorage === 'undefined') return null;
-            const raw = localStorage.getItem(this._NOTIF_SNAPSHOT_STORAGE_KEY);
+            if (typeof sessionStorage === 'undefined') return null;
+            const raw = sessionStorage.getItem(this._NOTIF_SNAPSHOT_STORAGE_KEY);
             if (!raw) return null;
             const parsed = JSON.parse(raw);
             if (!parsed || parsed.scope !== this._getNotifScopeId()) return null;
@@ -9395,8 +9822,8 @@ const JNTFirebaseService = {
 
     _writeNotifSnapshot(snapshot) {
         try {
-            if (typeof localStorage === 'undefined') return;
-            localStorage.setItem(this._NOTIF_SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
+            if (typeof sessionStorage === 'undefined') return;
+            sessionStorage.setItem(this._NOTIF_SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
         } catch (_) { }
     },
 
@@ -9746,9 +10173,46 @@ const JNTBackgroundJobs = (() => {
     const LOCK_KEY = 'jnt_bg_job_runner_lock';
     const LOCK_TTL_MS = 6500;
     const HEARTBEAT_MS = 1500;
-    const IMPORT_CHUNK_SIZE = 50; // 50 trip x 3 koleksi = 150 ops (~1 detik/checkpoint)
-    const DELETE_CHUNK_SIZE = 40; // 40 trip x <=7 ops = <=280 ops (~1 detik/checkpoint)
+    const IMPORT_CHUNK_SIZE = 25; // 25 trip x 3 koleksi = 75 ops (cepat & anti-timeout)
+    const DELETE_CHUNK_SIZE = 10; // 10 trip x <=6 ops = <=60 ops (selesai 1-3 detik, anti-timeout 25 detik!)
     const TAB_ID = `TAB-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    // ✅ ISOLASI PER-AKUN: Identifikasi pemilik job agar proses hapus/upload di Akun A
+    // TIDAK PERNAH muncul atau diambil alih oleh Tab Akun B di browser yang sama!
+    function _getCurrentOwnerKey() {
+        try {
+            if (typeof sessionStorage !== 'undefined') {
+                const uid = String(sessionStorage.getItem('jnt_user_uid') || '').trim();
+                if (uid) return `uid:${uid}`;
+                const uname = String(sessionStorage.getItem('jnt_username_login') || '').toLowerCase().trim();
+                if (uname) return `user:${uname}`;
+            }
+            if (typeof window !== 'undefined' && window.auth && window.auth.currentUser && !window.auth.currentUser.isAnonymous && window.auth.currentUser.uid) {
+                return `uid:${window.auth.currentUser.uid}`;
+            }
+        } catch (_) { }
+        return '';
+    }
+
+    function _getOwnerLockKey() {
+        const owner = _getCurrentOwnerKey();
+        return owner ? `${LOCK_KEY}_${owner}` : LOCK_KEY;
+    }
+
+    function _isOwnedByCurrentAccount(job) {
+        if (!job) return false;
+        const curOwner = _getCurrentOwnerKey();
+        if (!curOwner) return false;
+        if (job.ownerKey) return job.ownerKey === curOwner;
+        // Fallback kompatibilitas untuk job legacy tanpa ownerKey: cocokkan nama operator
+        try {
+            const activeName = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_active_username') : '') || '';
+            if (activeName && job.operator) {
+                return String(job.operator).toLowerCase().trim() === String(activeName).toLowerCase().trim();
+            }
+        } catch (_) { }
+        return false;
+    }
 
     const _memFallback = new Map();
     const _cancelledIds = new Set();
@@ -9763,11 +10227,17 @@ const JNTBackgroundJobs = (() => {
             _channel = new BroadcastChannel('jnt_bg_jobs_channel');
             _channel.onmessage = (ev) => {
                 if (!ev || !ev.data) return;
+                // Abaikan broadcast dari tab akun lain!
+                const curOwner = _getCurrentOwnerKey();
+                if (!curOwner || (ev.data.ownerKey && ev.data.ownerKey !== curOwner)) return;
                 if (ev.data.type === 'cancel' && ev.data.jobId) {
                     _cancelledIds.add(ev.data.jobId);
                 }
                 if (ev.data.type === 'update') {
-                    _emitJobsChanged(ev.data.jobs || null);
+                    const filtered = Array.isArray(ev.data.jobs)
+                        ? ev.data.jobs.filter(j => !j.ownerKey || j.ownerKey === curOwner)
+                        : null;
+                    _emitJobsChanged(filtered);
                 }
                 if (ev.data.type === 'kick') {
                     resumePendingJobs();
@@ -9850,21 +10320,22 @@ const JNTBackgroundJobs = (() => {
 
     async function getAllJobs() {
         const db = await _openDB();
+        const filterOwned = (list) => (Array.isArray(list) ? list : [])
+            .filter(_isOwnedByCurrentAccount)
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         if (!db) {
-            return Array.from(_memFallback.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            return filterOwned(Array.from(_memFallback.values()));
         }
         return new Promise((resolve) => {
             try {
                 const tx = db.transaction(STORE_NAME, 'readonly');
                 const req = tx.objectStore(STORE_NAME).getAll();
                 req.onsuccess = () => {
-                    const list = Array.isArray(req.result) ? req.result : [];
-                    list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-                    resolve(list);
+                    resolve(filterOwned(req.result));
                 };
-                req.onerror = () => resolve(Array.from(_memFallback.values()));
+                req.onerror = () => resolve(filterOwned(Array.from(_memFallback.values())));
             } catch (_) {
-                resolve(Array.from(_memFallback.values()));
+                resolve(filterOwned(Array.from(_memFallback.values())));
             }
         });
     }
@@ -9873,6 +10344,7 @@ const JNTBackgroundJobs = (() => {
         if (!job) return null;
         return {
             id: job.id,
+            ownerKey: job.ownerKey || '',
             type: job.type,
             label: job.label,
             status: job.status,
@@ -9908,7 +10380,7 @@ const JNTBackgroundJobs = (() => {
         const summaries = jobs.map(_summarizeJob);
         _emitJobsChanged(summaries);
         try {
-            if (_channel) _channel.postMessage({ type: 'update', jobs: summaries });
+            if (_channel) _channel.postMessage({ type: 'update', ownerKey: _getCurrentOwnerKey(), jobs: summaries });
         } catch (_) { }
         return summaries;
     }
@@ -9916,15 +10388,16 @@ const JNTBackgroundJobs = (() => {
     function _acquireRunnerLock() {
         if (typeof localStorage === 'undefined') return true;
         try {
-            const raw = localStorage.getItem(LOCK_KEY);
+            const lk = _getOwnerLockKey();
+            const raw = localStorage.getItem(lk);
             const now = Date.now();
             if (raw) {
                 const parsed = JSON.parse(raw);
                 if (parsed && parsed.tabId && parsed.tabId !== TAB_ID && (now - (parsed.heartbeatAt || 0)) < LOCK_TTL_MS) {
-                    return false; // Tab lain sedang aktif menjalankan job
+                    return false; // Tab lain dengan akun yang sama sedang aktif menjalankan job
                 }
             }
-            localStorage.setItem(LOCK_KEY, JSON.stringify({ tabId: TAB_ID, heartbeatAt: now }));
+            localStorage.setItem(lk, JSON.stringify({ tabId: TAB_ID, heartbeatAt: now }));
             return true;
         } catch (_) {
             return true;
@@ -9934,18 +10407,19 @@ const JNTBackgroundJobs = (() => {
     function _refreshRunnerLock() {
         if (typeof localStorage === 'undefined') return;
         try {
-            localStorage.setItem(LOCK_KEY, JSON.stringify({ tabId: TAB_ID, heartbeatAt: Date.now() }));
+            localStorage.setItem(_getOwnerLockKey(), JSON.stringify({ tabId: TAB_ID, heartbeatAt: Date.now() }));
         } catch (_) { }
     }
 
     function _releaseRunnerLock() {
         if (typeof localStorage === 'undefined') return;
         try {
-            const raw = localStorage.getItem(LOCK_KEY);
+            const lk = _getOwnerLockKey();
+            const raw = localStorage.getItem(lk);
             if (raw) {
                 const parsed = JSON.parse(raw);
                 if (parsed && parsed.tabId === TAB_ID) {
-                    localStorage.removeItem(LOCK_KEY);
+                    localStorage.removeItem(lk);
                 }
             }
         } catch (_) { }
@@ -10198,8 +10672,10 @@ const JNTBackgroundJobs = (() => {
         });
 
         const fileName = options.fileName || 'File Excel';
+        const ownerKey = _getCurrentOwnerKey();
         const job = {
             id: `JOB-IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            ownerKey,
             type: 'EXCEL_IMPORT',
             label: `Upload Excel: ${fileName}`,
             status: 'running',
@@ -10222,7 +10698,7 @@ const JNTBackgroundJobs = (() => {
 
         await _putJob(job);
         await _broadcastState();
-        try { if (_channel) _channel.postMessage({ type: 'kick' }); } catch (_) { }
+        try { if (_channel) _channel.postMessage({ type: 'kick', ownerKey }); } catch (_) { }
         resumePendingJobs();
         return _summarizeJob(job);
     }
@@ -10244,8 +10720,10 @@ const JNTBackgroundJobs = (() => {
                 : `Hapus Massal ${isReturn ? 'SLA Balikan' : 'Armada'} (${cleanCodes.length} data)`
         );
 
+        const ownerKey = _getCurrentOwnerKey();
         const job = {
             id: `JOB-DELETE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            ownerKey,
             type: 'BULK_DELETE',
             label,
             status: 'running',
@@ -10266,7 +10744,7 @@ const JNTBackgroundJobs = (() => {
 
         await _putJob(job);
         await _broadcastState();
-        try { if (_channel) _channel.postMessage({ type: 'kick' }); } catch (_) { }
+        try { if (_channel) _channel.postMessage({ type: 'kick', ownerKey }); } catch (_) { }
         resumePendingJobs();
         return _summarizeJob(job);
     }
@@ -10280,7 +10758,7 @@ const JNTBackgroundJobs = (() => {
             job.finishedAt = Date.now();
             await _putJob(job);
         }
-        try { if (_channel) _channel.postMessage({ type: 'cancel', jobId }); } catch (_) { }
+        try { if (_channel) _channel.postMessage({ type: 'cancel', ownerKey: _getCurrentOwnerKey(), jobId }); } catch (_) { }
         await _broadcastState();
     }
 
@@ -10372,11 +10850,16 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
             if (window.JNTBackgroundJobs) {
                 window.JNTBackgroundJobs.resumePendingJobs();
             }
-            // ⚡ KUOTA OPTIMIZATION: Sinkronisasi ringan 1x .get() (TTL 15 menit, 0 onSnapshot listener!) untuk Pengaturan SLA Rute
+            // ⚡ REAL-TIME 1-DOC SYNC: Langsung tangkap perubahan Estimasi SLA Rute dari komputer lain (< 1 detik, cuma 1 Read!)
             const pathname = (typeof window !== 'undefined' && window.location) ? String(window.location.pathname || '').toLowerCase() : '';
             const isLoginPg = pathname.endsWith('/index.html') || pathname === '/' || pathname === '';
-            if (!isLoginPg && typeof JNTFirebaseService.syncRouteSLAOverridesFromCloud === 'function') {
+            if (!isLoginPg && typeof JNTFirebaseService.subscribeRouteSLAOverridesRealtime === 'function') {
+                JNTFirebaseService.subscribeRouteSLAOverridesRealtime();
+            } else if (!isLoginPg && typeof JNTFirebaseService.syncRouteSLAOverridesFromCloud === 'function') {
                 JNTFirebaseService.syncRouteSLAOverridesFromCloud(false);
+            }
+            if (!isLoginPg && typeof JNTFirebaseService.syncSystemGeneralSettingsFromCloud === 'function') {
+                JNTFirebaseService.syncSystemGeneralSettingsFromCloud(false);
             }
         }, 250);
     });
@@ -10386,6 +10869,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
         if (ev && ev.key === JNTFirebaseService._ROUTE_SLA_STORAGE_KEY) {
             window.dispatchEvent(new CustomEvent('jnt_route_sla_updated'));
             window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { collection: 'master_trips' } }));
+        }
+        if (ev && ev.key === JNTFirebaseService._SYSTEM_GENERAL_SETTINGS_KEY) {
+            window.dispatchEvent(new CustomEvent('jnt_system_general_settings_updated', { detail: JNTFirebaseService.getSystemGeneralSettings() }));
         }
     });
 }
