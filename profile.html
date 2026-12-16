@@ -1445,13 +1445,16 @@
             loadConnectedSessionInfo();
 
             if (typeof JNTFirebaseService !== 'undefined') {
+                // ⚡ KUOTA OPTIMIZATION: Halaman Profil membaca statistik dari Hosting Archive + Cache Lokal + Audit Log PHP (0 Firestore onSnapshot!)
                 JNTFirebaseService.loadHostingArchiveData().then(function () {
                     updateProfileStatsAndTimeline();
                 }).catch(function () { });
-                JNTFirebaseService.subscribeSLAOutbound(function () { updateProfileStatsAndTimeline(); });
-                JNTFirebaseService.subscribeShifts(function () { updateProfileStatsAndTimeline(); });
                 JNTFirebaseService.subscribeAuditLogs(function () { updateProfileStatsAndTimeline(); });
             }
+
+            window.addEventListener('jnt_hosting_archive_synced', function () {
+                updateProfileStatsAndTimeline();
+            });
 
             if (window.auth) {
                 window.auth.onAuthStateChanged(function (u) {

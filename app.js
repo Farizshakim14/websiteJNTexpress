@@ -503,9 +503,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     return;
                 }
                 // Verifikasi status akun aktif & integritas role/vendor di Firestore (mencegah manipulasi sessionStorage via Console)
+                // ⚡ KUOTA OPTIMIZATION: Cache hasil verifikasi profil per-UID selama 5 menit di sessionStorage
+                // agar pindah antar-halaman (Dashboard -> SLA -> Monitoring -> Trouble) memakai 0 Read & 0 Write Firestore.
                 try {
+                    const PROF_CACHE_KEY = 'jnt_verified_prof_cache';
+                    const PROF_CACHE_TTL_MS = 5 * 60 * 1000;
                     let prof = null;
-                    if (window.db) {
+                    try {
+                        const cachedRaw = sessionStorage.getItem(PROF_CACHE_KEY);
+                        if (cachedRaw) {
+                            const cachedObj = JSON.parse(cachedRaw);
+                            if (cachedObj && cachedObj.uid === firebaseUser.uid && cachedObj.profile
+                                && (Date.now() - Number(cachedObj.ts || 0)) < PROF_CACHE_TTL_MS) {
+                                prof = cachedObj.profile;
+                            }
+                        }
+                    } catch (_) { }
+
+                    if (!prof && window.db) {
                         const profSnap = await window.db.collection('users').doc(firebaseUser.uid).get();
                         if (profSnap.exists) prof = profSnap.data();
                         if (!prof) {
@@ -532,6 +547,15 @@ document.addEventListener('DOMContentLoaded', () => {
                                 }
                             }
                         }
+                        if (prof) {
+                            try {
+                                sessionStorage.setItem(PROF_CACHE_KEY, JSON.stringify({
+                                    uid: firebaseUser.uid,
+                                    ts: Date.now(),
+                                    profile: prof
+                                }));
+                            } catch (_) { }
+                        }
                     }
                     if (prof) {
                         if (String(prof.status || '').toLowerCase() === 'nonaktif' || String(prof.status || '').toLowerCase() === 'inactive') {
@@ -550,39 +574,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         if (typeof window.jntApplyRoleUIVisibility === 'function' && prof.role) {
                             window.jntApplyRoleUIVisibility(prof.role);
                         }
-                        // Sinkronkan status Online & waktu login aktif ke Firestore secara real-time saat sesi terverifikasi
-                        try {
-                            const activeUname = String(prof.username || sessionStorage.getItem('jnt_username_login') || '').toLowerCase().trim();
-                            const nowMs = Date.now();
-                            const nowFmt = (typeof window.jntFormatDateTime === 'function')
-                                ? window.jntFormatDateTime(new Date(nowMs))
-                                : new Date(nowMs).toLocaleString('id-ID');
-                            const currentLoginTime = sessionStorage.getItem('jnt_last_login_time') || prof.lastLogin || nowFmt;
-                            if (!sessionStorage.getItem('jnt_last_login_time')) {
-                                sessionStorage.setItem('jnt_last_login_time', currentLoginTime);
-                            }
-                            if (window.db) {
-                                window.db.collection('users').doc(firebaseUser.uid).set({
-                                    lastLogin: currentLoginTime,
-                                    lastSeen: nowMs
-                                }, { merge: true }).catch(() => { });
-                                if (activeUname) {
-                                    const sRef = jntSessionRef(activeUname);
-                                    if (sRef) {
-                                        sRef.set({
-                                            username: activeUname,
-                                            uid: firebaseUser.uid,
-                                            fullname: prof.fullname || activeUname,
-                                            role: prof.role || '',
-                                            isOnline: true,
-                                            lastLogin: currentLoginTime,
-                                            lastSeen: nowMs,
-                                            userAgent: navigator.userAgent
-                                        }, { merge: true }).catch(() => { });
-                                    }
-                                }
-                            }
-                        } catch (_) { }
+                        // Pastikan jnt_last_login_time tersimpan lokal tanpa menulis ke Firestore di setiap perpindahan halaman
+                        if (!sessionStorage.getItem('jnt_last_login_time') && prof.lastLogin) {
+                            sessionStorage.setItem('jnt_last_login_time', prof.lastLogin);
+                        }
                     }
                 } catch (_) { }
             } else if (!window.__jntLoginInProgress
@@ -597,19 +592,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ----------------------------------------------------
     // SINGLE-SESSION LOCK & REAL-TIME PRESENCE
-    // Menyinkronkan status Online & Terakhir Login secara real-time ke Firestore active_sessions/{username}
-    // sekaligus mendukung session_lock.php di Hosting cPanel.
     // ----------------------------------------------------
-    const SESSION_HEARTBEAT_MS = 60000;  // 1 menit agar indikator Online selalu real-time
-    const SESSION_STALE_MS = 600000;     // 10 menit
+    // SINGLE-SESSION LOCK & PRESENCE (HOSTING-FIRST — 0 FIRESTORE READ/WRITE!)
+    // Prioritaskan session_lock.php di Hosting cPanel agar heartbeat & lock memakai 0 kuota Firestore.
+    // Hanya fallback ke Firestore active_sessions apabila hosting PHP tidak tersedia (mis. file:// atau emulator).
+    // ----------------------------------------------------
+    const SESSION_HEARTBEAT_MS = 300000; // 5 menit (hemat kuota & tetap jauh di bawah batas stale 15 menit)
+    const SESSION_STALE_MS = 900000;     // 15 menit
     let _sessionPhpAvailable = null;
     function jntSessionKey(u) { return String(u || '').toLowerCase().trim().replace(/[\/.#$\[\]]/g, '_'); }
     function jntSessionRef(u) {
         return (window.db && u) ? window.db.collection('active_sessions').doc(jntSessionKey(u)) : null;
     }
-    async function jntCallSessionPhp(payload) {
+    async function jntCallSessionPhp(payload, timeoutMs = 3500) {
         if (_sessionPhpAvailable === false) return null;
         if (!window.location || !window.location.protocol.startsWith('http')) return null;
+        let timer = null;
         try {
             const headers = { 'Content-Type': 'application/json' };
             if (window.auth && window.auth.currentUser && !window.auth.currentUser.isAnonymous) {
@@ -617,10 +615,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (tok) headers['Authorization'] = `Bearer ${tok}`;
             }
             if (!headers['Authorization']) return null;
+            const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            if (controller && timeoutMs > 0) {
+                timer = setTimeout(() => { try { controller.abort(); } catch (_) { } }, timeoutMs);
+            }
             const res = await fetch('session_lock.php', {
                 method: 'POST',
                 headers,
-                body: JSON.stringify(payload)
+                body: JSON.stringify(payload),
+                signal: controller ? controller.signal : undefined
             });
             if (res && res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
                 const data = await res.json();
@@ -631,6 +634,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (res && res.status === 404) _sessionPhpAvailable = false;
         } catch (_) { }
+        finally {
+            if (timer) clearTimeout(timer);
+        }
         return null;
     }
     async function jntAcquireSessionLock(username) {
@@ -647,20 +653,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
         let finalSid = sessionId;
 
-        // Tier 1: Gunakan session_lock.php di Hosting cPanel jika tersedia
+        // Tier 1 (Utama — 0 Read & 0 Write Firestore!): session_lock.php di Hosting cPanel
         const phpRes = await jntCallSessionPhp({
             action: 'acquire',
             username: cleanUname,
             sessionId,
+            lastLogin: nowFmt,
             userAgent: navigator.userAgent
-        });
+        }, 3500);
         if (phpRes) {
             if (!phpRes.ok) return { ok: false };
             finalSid = phpRes.sessionId || sessionId;
             sessionStorage.setItem('jnt_session_id', finalSid);
+            return { ok: true, source: 'php' };
         }
 
-        // Tier 2 & Real-Time Presence: Selalu sinkronkan ke Firestore active_sessions/{username} agar halaman User Management real-time
+        // Tier 2 (Fallback hanya jika hosting PHP tidak tersedia): Firestore active_sessions/{username}
         const ref = jntSessionRef(cleanUname);
         if (!ref) {
             sessionStorage.setItem('jnt_session_id', finalSid);
@@ -671,7 +679,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const snap = await tx.get(ref);
                 const d = snap.exists ? snap.data() : null;
                 const isSameBrowser = d && d.userAgent === navigator.userAgent;
-                if (!phpRes && d && d.sessionId && d.isOnline !== false && !isSameBrowser && (Date.now() - (d.lastSeen || 0)) < SESSION_STALE_MS) {
+                if (d && d.sessionId && d.isOnline !== false && !isSameBrowser && (Date.now() - (d.lastSeen || 0)) < SESSION_STALE_MS) {
                     return false;
                 }
                 tx.set(ref, {
@@ -687,7 +695,7 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (!ok) return { ok: false };
             sessionStorage.setItem('jnt_session_id', finalSid);
-            return { ok: true };
+            return { ok: true, source: 'firestore' };
         } catch (e) {
             console.warn('[SESSION LOCK] Firestore tidak dapat diakses, fallback non-transactional:', e.code || e.message);
             try {
@@ -710,17 +718,20 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!loginUser) return;
 
         // Tier 1: Release di session_lock.php Hosting
+        let releasedOnPhp = false;
         if (sid) {
             try {
-                await jntCallSessionPhp({
+                const r = await jntCallSessionPhp({
                     action: 'release',
                     username: loginUser,
                     sessionId: sid
-                });
+                }, 2500);
+                if (r && r.success) releasedOnPhp = true;
             } catch (_) { }
         }
+        if (releasedOnPhp) return;
 
-        // Tier 2 & Real-Time Presence: Tandai Offline di Firestore namun tetap simpan riwayat Terakhir Login (lastLogin & lastSeen)
+        // Tier 2 (Fallback): Tandai Offline di Firestore hanya jika PHP tidak tersedia
         const ref = jntSessionRef(loginUser);
         if (!ref) return;
         try {
@@ -735,9 +746,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     window.jntReleaseSessionLock = jntReleaseSessionLock;
 
-    // Heartbeat di halaman terproteksi
+    // Heartbeat di halaman terproteksi (Hosting-First, 5 menit, 0 Write ke koleksi users!)
     if (isLoggedIn && !publicPages.includes(pageName)) {
-        const beat = async () => {
+        let _lastBeatAtMs = 0;
+        const beat = async (force = false) => {
+            const nowCheck = Date.now();
+            if (!force && _lastBeatAtMs > 0 && (nowCheck - _lastBeatAtMs) < 120000) return;
+            _lastBeatAtMs = nowCheck;
+
             const loginUser = String(sessionStorage.getItem('jnt_username_login') || '').toLowerCase().trim();
             let sid = sessionStorage.getItem('jnt_session_id');
             if (!loginUser) return;
@@ -761,24 +777,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 sessionStorage.setItem('jnt_last_login_time', loginTimeStr);
             }
 
-            // Tier 1: Heartbeat ke session_lock.php di Hosting cPanel jika tersedia
+            // Tier 1 (Utama — 0 Read & 0 Write Firestore!): Heartbeat ke session_lock.php di Hosting cPanel
             const phpBeat = await jntCallSessionPhp({
                 action: 'heartbeat',
                 username: loginUser,
                 sessionId: sid,
+                lastLogin: loginTimeStr,
                 userAgent: navigator.userAgent
-            });
-            if (phpBeat && phpBeat.evicted) {
-                jntShowEvictedModal();
-                return;
+            }, 3500);
+            if (phpBeat) {
+                if (phpBeat.evicted) {
+                    jntShowEvictedModal();
+                }
+                return; // ✅ Selesai lewat cPanel PHP: 0 Read & 0 Write Firestore!
             }
 
-            // Tier 2 & Real-Time Presence: Sinkronkan heartbeat ke Firestore active_sessions/{username} & users/{uid}
+            // Tier 2 (Fallback hanya jika hosting PHP tidak tersedia):
+            // JANGAN menulis ke koleksi users/{uid} agar tidak memicu efek domino listener onSnapshot 'users' di semua klien!
             const ref = jntSessionRef(loginUser);
             if (!ref) return;
             try {
                 const snap = await ref.get();
-                if (!phpBeat && snap.exists && snap.data().sessionId && snap.data().isOnline !== false && snap.data().sessionId !== sid) {
+                if (snap.exists && snap.data().sessionId && snap.data().isOnline !== false && snap.data().sessionId !== sid) {
                     const existingUa = snap.data().userAgent || '';
                     if (existingUa && existingUa !== navigator.userAgent && (nowMs - (snap.data().lastSeen || 0)) < SESSION_STALE_MS) {
                         jntShowEvictedModal();
@@ -793,18 +813,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     lastLogin: (snap.exists && snap.data().lastLogin) ? snap.data().lastLogin : loginTimeStr,
                     userAgent: navigator.userAgent
                 }, { merge: true });
-                if (window.db && window.auth && window.auth.currentUser && !window.auth.currentUser.isAnonymous) {
-                    window.db.collection('users').doc(window.auth.currentUser.uid).set({
-                        lastSeen: nowMs,
-                        lastLogin: loginTimeStr
-                    }, { merge: true }).catch(() => { });
-                }
             } catch (e) { /* offline / rules: abaikan */ }
         };
-        setTimeout(beat, 400);
-        setInterval(beat, SESSION_HEARTBEAT_MS);
+        setTimeout(() => beat(true), 2500);
+        setInterval(() => beat(true), SESSION_HEARTBEAT_MS);
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') beat();
+            if (document.visibilityState === 'visible') beat(false);
         });
     }
 
@@ -1077,68 +1091,32 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (rawTrim.includes('@')) {
                         addCandidate(rawTrim);
                     } else {
+                        // ⚡ FAST LOGIN: Cek cache lokal terlebih dahulu (0ms, 0 Firestore Read)
                         try {
                             const cache = JSON.parse(localStorage.getItem('jnt_email_map') || '{}');
                             if (cache[uname]) addCandidate(cache[uname]);
                         } catch (_) { }
 
-                        if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.resolveEmailFromIdentifier === 'function') {
+                        if (candidateEmails.length === 0 && typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getLocalStore === 'function') {
                             try {
-                                const resolved = await JNTFirebaseService.resolveEmailFromIdentifier(rawTrim);
-                                addCandidate(resolved);
+                                const localUsers = JNTFirebaseService.getLocalStore('users') || [];
+                                const foundLocal = localUsers.find(u =>
+                                    String(u.username || '').toLowerCase() === uname ||
+                                    String(u.email || '').toLowerCase().startsWith(uname + '@')
+                                );
+                                if (foundLocal) addCandidate(foundLocal.email || foundLocal.emailPerusahaan);
                             } catch (_) { }
                         }
 
-                        if (window.db) {
+                        // Hanya lakukan 1x query publik /user_lookup/{uname} jika belum ada di cache lokal.
+                        // JANGAN query koleksi 'users' sebelum sign-in karena Firestore Rules selalu menolak unauthenticated read!
+                        if (candidateEmails.length === 0 && window.db) {
                             try {
                                 const lookupSnap = await window.db.collection('user_lookup').doc(uname).get();
                                 if (lookupSnap.exists) {
                                     addCandidate((lookupSnap.data() || {}).email);
                                 }
                             } catch (_) { }
-
-                            try {
-                                const docSnap = await window.db.collection('users').doc(uname).get();
-                                if (docSnap.exists) {
-                                    const d = docSnap.data();
-                                    addCandidate(d.email || d.emailPerusahaan || `${uname}@jtexpress.co.id`);
-                                }
-                            } catch (_) { }
-
-                            try {
-                                const snapLower = await window.db.collection('users')
-                                    .where('username', '==', uname).limit(1).get();
-                                if (!snapLower.empty) {
-                                    const d = snapLower.docs[0].data();
-                                    addCandidate(d.email || d.emailPerusahaan || `${uname}@jtexpress.co.id`);
-                                }
-                            } catch (_) { }
-
-                            if (rawTrim !== uname) {
-                                try {
-                                    const snapExact = await window.db.collection('users')
-                                        .where('username', '==', rawTrim).limit(1).get();
-                                    if (!snapExact.empty) {
-                                        const d = snapExact.docs[0].data();
-                                        addCandidate(d.email || d.emailPerusahaan || `${uname}@jtexpress.co.id`);
-                                    }
-                                } catch (_) { }
-                            }
-
-                            // Case-insensitive scan fallback jika doc ID adalah UID dan username tersimpan huruf besar
-                            if (candidateEmails.length === 0) {
-                                try {
-                                    const allSnap = await window.db.collection('users').limit(200).get();
-                                    allSnap.forEach((doc) => {
-                                        const d = doc.data() || {};
-                                        const docUname = String(d.username || doc.id || '').toLowerCase().trim();
-                                        const docName = String(d.fullname || '').toLowerCase().trim();
-                                        if (docUname === uname || docName === uname) {
-                                            addCandidate(d.email || d.emailPerusahaan || `${docUname || uname}@jtexpress.co.id`);
-                                        }
-                                    });
-                                } catch (_) { }
-                            }
                         }
 
                         // Fallback domain default perusahaan jika akun Auth memakai <username>@jtexpress.co.id
@@ -1162,6 +1140,20 @@ document.addEventListener('DOMContentLoaded', () => {
                         }
                     }
 
+                    // Jika cache lokal ternyata kadaluwarsa & signIn gagal, coba cek /user_lookup/{uname} sekali sebagai retry
+                    if (!authResult && !rawTrim.includes('@') && window.db && (!lastAuthError || !['auth/too-many-requests', 'auth/user-disabled', 'auth/network-request-failed'].includes(lastAuthError.code))) {
+                        try {
+                            const lookupRetry = await window.db.collection('user_lookup').doc(uname).get();
+                            const retryEmail = lookupRetry.exists ? String((lookupRetry.data() || {}).email || '').toLowerCase().trim() : '';
+                            if (retryEmail && retryEmail.includes('@') && !candidateEmails.includes(retryEmail)) {
+                                const cred = await window.auth.signInWithEmailAndPassword(retryEmail, password);
+                                authResult = { user: cred.user, email: cred.user.email || retryEmail };
+                            }
+                        } catch (retryErr) {
+                            lastAuthError = retryErr;
+                        }
+                    }
+
                     if (!authResult) {
                         let displayMsg = 'Username/email atau password salah. Periksa kembali dan coba lagi.';
                         if (lastAuthError) {
@@ -1177,7 +1169,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         return;
                     }
 
-                    // Cache resolved email locally and ensure minimal /user_lookup/{uname} alias stays synced
+                    // Cache resolved email locally and ensure minimal /user_lookup/{uname} alias stays synced (non-blocking)
                     try {
                         const emailCache = JSON.parse(localStorage.getItem('jnt_email_map') || '{}');
                         if (!rawTrim.includes('@')) emailCache[uname] = authResult.email;
@@ -1192,39 +1184,32 @@ document.addEventListener('DOMContentLoaded', () => {
                         }
                     }
 
-                    // Ambil profil dari Firestore across UID, JNTFirebaseService, username doc, email, & fallback scan
+                    // ⚡ FAST PROFILE FETCH: Utamakan 1x doc read /users/{uid}; fallback legacy dijalankan PARALEL (bukan antre 6x)
                     let profile = authResult.profile || null;
+                    let existedAtUidDoc = false;
                     const emailPrefix = String(authResult.email || '').split('@')[0].toLowerCase().trim();
                     const lookupUname = rawTrim.includes('@') ? emailPrefix : uname;
 
                     if (!profile && window.db && authResult.user && authResult.user.uid) {
                         try {
                             const profSnap = await window.db.collection('users').doc(authResult.user.uid).get();
-                            if (profSnap.exists) profile = profSnap.data();
+                            if (profSnap.exists) {
+                                profile = profSnap.data();
+                                existedAtUidDoc = true;
+                            }
                         } catch (_) { }
                     }
-                    if (!profile && typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getUserProfileByUid === 'function' && authResult.user?.uid) {
-                        try { profile = await JNTFirebaseService.getUserProfileByUid(authResult.user.uid); } catch (_) { }
-                    }
-                    if (!profile && window.db && lookupUname) {
-                        try {
-                            const unameDoc = await window.db.collection('users').doc(lookupUname).get();
-                            if (unameDoc.exists) profile = unameDoc.data();
-                        } catch (_) { }
-                    }
-                    if (!profile && window.db && lookupUname) {
-                        try {
-                            const profSnap2 = await window.db.collection('users')
-                                .where('username', '==', lookupUname).limit(1).get();
-                            if (!profSnap2.empty) profile = profSnap2.docs[0].data();
-                        } catch (_) { }
-                    }
-                    if (!profile && window.db && authResult.email) {
-                        try {
-                            const profByEmail = await window.db.collection('users')
-                                .where('email', '==', authResult.email.toLowerCase()).limit(1).get();
-                            if (!profByEmail.empty) profile = profByEmail.docs[0].data();
-                        } catch (_) { }
+                    if (!profile && window.db) {
+                        const fallbackTasks = [];
+                        if (lookupUname) {
+                            fallbackTasks.push(window.db.collection('users').doc(lookupUname).get().then(s => s.exists ? s.data() : null).catch(() => null));
+                            fallbackTasks.push(window.db.collection('users').where('username', '==', lookupUname).limit(1).get().then(s => !s.empty ? s.docs[0].data() : null).catch(() => null));
+                        }
+                        if (authResult.email) {
+                            fallbackTasks.push(window.db.collection('users').where('email', '==', authResult.email.toLowerCase()).limit(1).get().then(s => !s.empty ? s.docs[0].data() : null).catch(() => null));
+                        }
+                        const settled = await Promise.all(fallbackTasks);
+                        profile = settled.find(Boolean) || null;
                     }
                     if (!profile && window.db) {
                         try {
@@ -1260,17 +1245,32 @@ document.addEventListener('DOMContentLoaded', () => {
                         profile.role = JNTFirebaseService.normalizeRole(profile.role);
                     }
 
-                    // Sinkronkan dokumen /users/{uid} agar Firestore Security Rules selalu memiliki mapping UID resmi
                     const targetUname = String(profile.username || lookupUname).toLowerCase().trim();
+                    const nowLoginMs = Date.now();
+                    const nowLoginFmt = (typeof window.jntFormatDateTime === 'function')
+                        ? window.jntFormatDateTime(new Date(nowLoginMs))
+                        : new Date(nowLoginMs).toLocaleString('id-ID');
+
+                    // Hanya blokir `await` jika perlu migrasi dokumen legacy ke /users/{uid}.
+                    // Jika dokumen /users/{uid} sudah ada, update lastLogin secara non-blocking agar redirect langsung cepat!
                     if (window.db && authResult.user && authResult.user.uid) {
-                        try {
-                            await window.db.collection('users').doc(authResult.user.uid).set({
-                                ...profile,
-                                uid: authResult.user.uid,
-                                id: authResult.user.uid,
-                                username: targetUname
-                            }, { merge: true });
-                        } catch (_) { }
+                        if (!existedAtUidDoc) {
+                            try {
+                                await window.db.collection('users').doc(authResult.user.uid).set({
+                                    ...profile,
+                                    uid: authResult.user.uid,
+                                    id: authResult.user.uid,
+                                    username: targetUname,
+                                    lastLogin: nowLoginFmt,
+                                    lastSeen: nowLoginMs
+                                }, { merge: true });
+                            } catch (_) { }
+                        } else {
+                            window.db.collection('users').doc(authResult.user.uid).set({
+                                lastLogin: nowLoginFmt,
+                                lastSeen: nowLoginMs
+                            }, { merge: true }).catch(() => { });
+                        }
                     }
                     if (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.setVerifiedAuthProfile === 'function') {
                         JNTFirebaseService.setVerifiedAuthProfile({
@@ -1280,7 +1280,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         });
                     }
 
-                    // Validasi Single-Session Lock (1 akun hanya boleh 1 device aktif)
+                    // Validasi Single-Session Lock (1 akun hanya boleh 1 device aktif — Hosting-First 0 Read/Write Firestore)
                     let lockRes = { ok: true };
                     try {
                         lockRes = await jntAcquireSessionLock(targetUname);
@@ -1301,11 +1301,16 @@ document.addEventListener('DOMContentLoaded', () => {
                         localStorage.removeItem('jnt_remember_username');
                     }
 
-                    // Clear previous redirect loop counter and persist session
+                    // Clear previous redirect loop counter and persist session + warm profile cache (0 extra read on dashboard.html!)
                     try {
                         sessionStorage.removeItem('_jnt_redir_count');
                         sessionStorage.removeItem('_jnt_redir_ts');
                         localStorage.removeItem('jnt_force_signout');
+                        sessionStorage.setItem('jnt_verified_prof_cache', JSON.stringify({
+                            uid: authResult.user?.uid || profile.uid || '',
+                            ts: Date.now(),
+                            profile: { ...profile, username: targetUname, lastLogin: nowLoginFmt }
+                        }));
                     } catch (_) { }
 
                     sessionStorage.setItem('jnt_is_logged_in', 'true');
@@ -5440,10 +5445,12 @@ document.addEventListener('DOMContentLoaded', () => {
             return candidate || '-';
         };
 
-        // Real-time Listener Firestore active_sessions (onSnapshot)
+        // ⚡ KUOTA OPTIMIZATION: Prioritaskan session_lock.php (0 Firestore Read!)
+        // Hanya aktifkan listener onSnapshot Firestore 'active_sessions' jika endpoint PHP tidak tersedia.
         let _unsubActiveSessions = null;
+        let _phpSessionsWorking = false;
         const subscribeFirestoreActiveSessions = () => {
-            if (!window.db || _unsubActiveSessions) return;
+            if (!window.db || _unsubActiveSessions || _phpSessionsWorking) return;
             try {
                 _unsubActiveSessions = window.db.collection('active_sessions').onSnapshot((snapshot) => {
                     firestoreSessionsMap.clear();
@@ -5465,56 +5472,64 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         };
 
-        subscribeFirestoreActiveSessions();
-        if (window.auth) {
-            window.auth.onAuthStateChanged((u) => {
-                if (u && !u.isAnonymous) {
-                    if (!_unsubActiveSessions) subscribeFirestoreActiveSessions();
-                    pollActiveSessions();
-                }
-            });
-        }
-
-        // Ambil juga status sesi online dari session_lock.php di Hosting cPanel jika tersedia
+        // Ambil status sesi online dari session_lock.php di Hosting cPanel terlebih dahulu (0 Firestore Read!)
         const pollActiveSessions = async () => {
             try {
-                const headers = {};
-                if (window.auth && window.auth.currentUser && !window.auth.currentUser.isAnonymous) {
-                    const tok = await window.auth.currentUser.getIdToken();
-                    if (tok) headers['Authorization'] = `Bearer ${tok}`;
-                }
-                if (headers['Authorization']) {
-                    const res = await fetch('session_lock.php', { headers });
-                    if (res && res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-                        const data = await res.json();
-                        if (data && data.success && Array.isArray(data.sessions)) {
-                            phpSessionsMap.clear();
-                            const now = data.serverTimeMs || Date.now();
-                            data.sessions.forEach(s => {
-                                if (!s) return;
-                                const uname = String(s.username || '').toLowerCase().trim();
-                                const lastSeen = Number(s.lastSeen || 0);
-                                if (uname) {
-                                    phpSessionsMap.set(uname, {
-                                        ...s,
-                                        isOnline: (now - lastSeen) < ONLINE_THRESHOLD_MS
-                                    });
+                if (window.location && window.location.protocol.startsWith('http')) {
+                    const headers = {};
+                    if (window.auth && window.auth.currentUser && !window.auth.currentUser.isAnonymous) {
+                        const tok = await window.auth.currentUser.getIdToken();
+                        if (tok) headers['Authorization'] = `Bearer ${tok}`;
+                    }
+                    if (headers['Authorization']) {
+                        const res = await fetch('session_lock.php', { headers });
+                        if (res && res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+                            const data = await res.json();
+                            if (data && data.success && Array.isArray(data.sessions)) {
+                                _phpSessionsWorking = true;
+                                if (typeof _unsubActiveSessions === 'function') {
+                                    try { _unsubActiveSessions(); } catch (_) { }
+                                    _unsubActiveSessions = null;
                                 }
-                            });
-                            recomputeOnlineState();
-                            renderUsersTable();
-                            if (selectedUser) populateUserDetail(selectedUser);
-                            return;
+                                phpSessionsMap.clear();
+                                const now = data.serverTimeMs || Date.now();
+                                data.sessions.forEach(s => {
+                                    if (!s) return;
+                                    const uname = String(s.username || '').toLowerCase().trim();
+                                    const lastSeen = Number(s.lastSeen || 0);
+                                    if (uname) {
+                                        phpSessionsMap.set(uname, {
+                                            ...s,
+                                            isOnline: (now - lastSeen) < ONLINE_THRESHOLD_MS
+                                        });
+                                    }
+                                });
+                                recomputeOnlineState();
+                                renderUsersTable();
+                                if (selectedUser) populateUserDetail(selectedUser);
+                                return;
+                            }
                         }
                     }
                 }
             } catch (_) { }
+            // Fallback ke Firestore active_sessions hanya jika session_lock.php tidak tersedia
+            if (!_phpSessionsWorking && !_unsubActiveSessions && window.auth && window.auth.currentUser && !window.auth.currentUser.isAnonymous) {
+                subscribeFirestoreActiveSessions();
+            }
             recomputeOnlineState();
             renderUsersTable();
             if (selectedUser) populateUserDetail(selectedUser);
         };
         pollActiveSessions();
-        setInterval(pollActiveSessions, 20000);
+        if (window.auth) {
+            window.auth.onAuthStateChanged((u) => {
+                if (u && !u.isAnonymous) {
+                    pollActiveSessions();
+                }
+            });
+        }
+        setInterval(pollActiveSessions, 30000);
 
         const getRoleBadgeClass = (roleVal) => {
             const r = (typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.normalizeRole)

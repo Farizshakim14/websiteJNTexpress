@@ -2025,44 +2025,148 @@ const JNTFirebaseService = {
         }, 250);
     },
 
+    _DELETED_MISC_KEY: 'jnt_deleted_misc_ids_v1',
+
+    _getDeletedMiscIdsSet(colName) {
+        try {
+            if (typeof localStorage === 'undefined') return new Set();
+            const raw = localStorage.getItem(this._DELETED_MISC_KEY);
+            if (!raw) return new Set();
+            const parsed = JSON.parse(raw);
+            const arr = parsed && Array.isArray(parsed[colName]) ? parsed[colName] : [];
+            return new Set(arr.map(x => String(x || '').trim()).filter(Boolean));
+        } catch (_) {
+            return new Set();
+        }
+    },
+
+    _markMiscDocDeleted(colName, docId) {
+        if (!colName || !docId || typeof localStorage === 'undefined') return;
+        try {
+            const raw = localStorage.getItem(this._DELETED_MISC_KEY);
+            const parsed = (raw ? JSON.parse(raw) : {}) || {};
+            const set = new Set(Array.isArray(parsed[colName]) ? parsed[colName] : []);
+            set.add(String(docId).trim());
+            parsed[colName] = Array.from(set).slice(-500);
+            localStorage.setItem(this._DELETED_MISC_KEY, JSON.stringify(parsed));
+        } catch (_) { }
+    },
+
+    _getCanonicalDocKey(colName, doc) {
+        if (!doc || typeof doc !== 'object') return '';
+        if (colName === 'sla_return') {
+            return String(doc.kodeTugasAsal || doc.kodeAsal || doc.id || doc.kodeTugasBalikan || doc.kodeTugas || '').trim();
+        }
+        if (colName === 'shifts') {
+            return String(doc.shiftId || doc.id || '').trim();
+        }
+        if (colName === 'troubles') {
+            return String(doc.incidentId || doc.id || '').trim();
+        }
+        if (String(colName || '').startsWith('master_')) {
+            return String(doc.id || doc.code || doc.platNomor || doc.nama || '').trim();
+        }
+        return String(doc.kodeTugas || doc.kodeTugasBalikan || doc.id || doc._docId || '').trim();
+    },
+
     /**
-     * ⚡ STRICT FIRESTORE SSOT FILTER (Prioritas 1)
-     * Tidak lagi menyuntikkan dokumen dari _hostingArchiveStore (jnt_host_arch_*) ke dalam liveList Firestore!
-     * Saat snapshot Firestore diterima, data yang ditampilkan 100% adalah data dari Cloud Firestore,
-     * dan dokumen yang sudah tidak ada di Firestore otomatis dibersihkan dari _hostingArchiveStore lokal.
+     * ⚡ UNIFIED FIRESTORE + CPANEL HOSTING MERGE ENGINE (Tombstone-Protected)
+     * Menggabungkan data live Cloud Firestore dengan arsip cPanel Hosting secara akurat:
+     * 1. Data live Cloud Firestore SELALU menang jika ID sama (update terbaru tidak pernah tertimpa arsip).
+     * 2. Data arsip cPanel Hosting yang belum/tidak ada di Firestore tetap digabungkan agar seluruh menu
+     *    (SLA Vendor, Monitoring 4 Jam, Dashboard, Trouble, Shift, Report, Master) 100% sinkron.
+     * 3. Dokumen yang sudah dihapus (tombstone) tidak akan pernah hidup kembali sebagai zombie.
      */
     _mergeWithHostingArchive(colName, liveList) {
+        this._hydrateHostingArchiveFromLocalCache();
         const rawArr = Array.isArray(liveList) ? liveList : [];
         const isTripCol = ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'].includes(colName);
-        const deletedSet = isTripCol ? this._getDeletedTripIdsSet() : null;
+        const deletedTripSet = isTripCol ? this._getDeletedTripIdsSet() : null;
+        const deletedMiscSet = !isTripCol ? this._getDeletedMiscIdsSet(colName) : null;
+        const DEMO_IDS = new Set([
+            'DBGX2610020001', 'DBGX2610020002', 'DBGX2610020003',
+            'DBGX2610020004', 'DBGX2610020005', 'DBGX2610020006',
+            '4234234', 'DBDBDBDB'
+        ]);
 
-        const cleanList = (!deletedSet || deletedSet.size === 0)
-            ? rawArr
-            : rawArr.filter(doc => {
-                if (!doc) return false;
-                const k = String(doc.kodeTugas || doc.kodeTugasBalikan || doc.id || doc._docId || '').trim();
+        const isDeletedDoc = (doc, key) => {
+            if (!doc || !key) return true;
+            if (isTripCol && DEMO_IDS.has(key)) return true;
+            if (doc._pendingDelete) return true;
+            if (deletedTripSet && deletedTripSet.size > 0) {
+                const k1 = String(doc.kodeTugas || '').trim();
+                const k2 = String(doc.kodeTugasBalikan || '').trim();
                 const asal = String(doc.kodeTugasAsal || '').trim();
-                return !deletedSet.has(k) && (!asal || !deletedSet.has(asal));
-            });
-
-        // Sinkronkan _hostingArchiveStore di memori lokal agar tidak menyimpan zombie data yang sudah dihapus dari Firestore
-        const entry = this._sharedListeners && this._sharedListeners[colName];
-        if (entry && entry.rawFirestoreDocs !== null && this._hostingArchiveStore && this._hostingArchiveStore[colName]) {
-            const activeKeys = new Set(cleanList.map(d => String(d.kodeTugas || d.shiftId || d.incidentId || d.code || d.id || '').trim()).filter(Boolean));
-            const archMap = this._hostingArchiveStore[colName];
-            let archChanged = false;
-            archMap.forEach((_, key) => {
-                if (!activeKeys.has(String(key).trim())) {
-                    archMap.delete(key);
-                    archChanged = true;
+                if (deletedTripSet.has(key) || (k1 && deletedTripSet.has(k1)) || (k2 && deletedTripSet.has(k2)) || (asal && deletedTripSet.has(asal))) {
+                    return true;
                 }
-            });
-            if (archChanged) {
-                this._persistHostingArchiveToLocalCache(colName);
             }
+            if (deletedMiscSet && deletedMiscSet.size > 0) {
+                const altId = String(doc.id || doc.incidentId || doc.shiftId || '').trim();
+                if (deletedMiscSet.has(key) || (altId && deletedMiscSet.has(altId))) return true;
+            }
+            return false;
+        };
+
+        const mergedMap = new Map();
+
+        // 1. Masukkan arsip cPanel Hosting terlebih dahulu (kecuali yang sudah dihapus)
+        const archMap = this._hostingArchiveStore && this._hostingArchiveStore[colName];
+        if (archMap instanceof Map && archMap.size > 0) {
+            archMap.forEach((doc, mapKey) => {
+                if (!doc) return;
+                const key = this._getCanonicalDocKey(colName, doc) || String(mapKey || '').trim();
+                if (!key || isDeletedDoc(doc, key)) return;
+                mergedMap.set(key, { ...doc });
+            });
         }
 
-        return cleanList;
+        // 2. Timpa dengan data live Cloud Firestore (Prioritas 1: live DB selalu menang!)
+        rawArr.forEach(doc => {
+            if (!doc) return;
+            const key = this._getCanonicalDocKey(colName, doc);
+            if (!key || isDeletedDoc(doc, key)) return;
+            const prevArch = mergedMap.get(key);
+            if (prevArch && colName === 'monitoring_4h' && prevArch.slots && doc.slots) {
+                mergedMap.set(key, { ...prevArch, ...doc, slots: { ...prevArch.slots, ...doc.slots } });
+            } else if (prevArch) {
+                mergedMap.set(key, { ...prevArch, ...doc });
+            } else {
+                mergedMap.set(key, doc);
+            }
+        });
+
+        const mergedArr = Array.from(mergedMap.values());
+        return this.filterListByActiveVendorScope ? this.filterListByActiveVendorScope(colName, mergedArr) : mergedArr;
+    },
+
+    _reemitSharedListenersForCols(colNames = []) {
+        if (!this._sharedListeners) return;
+        const targets = (Array.isArray(colNames) && colNames.length > 0)
+            ? colNames
+            : Object.keys(this._sharedListeners);
+        targets.forEach(colName => {
+            const entry = this._sharedListeners[colName];
+            if (!entry) return;
+            const baseLive = Array.isArray(entry.rawFirestoreDocs)
+                ? entry.rawFirestoreDocs
+                : (this.getLocalStore(colName) || []);
+            const docs = this._mergeWithHostingArchive(colName, baseLive);
+            entry.lastDocs = docs;
+            this.saveLocalStore(colName, docs);
+            this._cachedSubData = this._cachedSubData || {};
+            this._cachedSubData[colName] = docs;
+            entry.subscribers.forEach(fn => {
+                try { fn(docs); } catch (e) { console.warn(`[HOSTING SYNC EMIT ${colName}] error:`, e); }
+            });
+        });
+        try {
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('jnt_hosting_archive_synced', { detail: { collections: targets } }));
+                window.dispatchEvent(new CustomEvent('jnt_notif_source_synced', { detail: { colName: 'hosting_sync' } }));
+                window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { source: 'hosting_sync', collections: targets } }));
+            }
+        } catch (_) { }
     },
 
     async loadHostingArchiveData(force = false) {
@@ -2116,7 +2220,7 @@ const JNTFirebaseService = {
                                 const map = this._hostingArchiveStore[col] || new Map();
                                 data[col].forEach(doc => {
                                     if (!doc) return;
-                                    const k = doc.kodeTugas || doc.id;
+                                    const k = this._getCanonicalDocKey(col, doc);
                                     if (k) map.set(k, doc);
                                 });
                                 this._hostingArchiveStore[col] = map;
@@ -2176,8 +2280,14 @@ const JNTFirebaseService = {
                     }
                 }
 
-                // STRICT FIRESTORE SSOT: Pembuatan cache arsip cPanel di latar belakang TIDAK BOLEH menimpa
-                // atau menyuntikkan data lama ke dalam listener onSnapshot Firestore yang sedang aktif.
+                if (anyUpdated) {
+                    const updatedCols = [
+                        'incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip',
+                        'shifts', 'troubles',
+                        'master_trips', 'master_vendors', 'master_fleets', 'master_drivers', 'master_reasons'
+                    ];
+                    this._reemitSharedListenersForCols(updatedCols);
+                }
                 return this._hostingArchiveLoaded;
             } catch (err) {
                 console.debug('[HOSTING ARCHIVE] load notice:', err.message);
@@ -2242,6 +2352,49 @@ const JNTFirebaseService = {
                     }
                 }
                 if (allChunksOk && this._hostingEndpointAvailable) {
+                    // ⚡ KUOTA OPTIMIZATION: Jika diminta (khusus trip selesai > 14 hari), bersihkan salinan lama di Firestore
+                    // HANYA setelah trip_archive.php mengonfirmasi 100% tersimpan di Hosting cPanel,
+                    // dan JANGAN memasukkan ke tombstone _deletedTripIds agar tetap tampil penuh dari Arsip Hosting (0 Read Firestore)!
+                    if (deleteFromFirestoreAfterSave && window.db) {
+                        const role = this.getVerifiedRole ? this.getVerifiedRole() : '';
+                        const canPrune = ['DEVELOPER', 'OWNER', 'ADMIN', 'MANAGER', 'ASISTEN_MANAGER', 'SUPERVISOR', 'STAFF_VEHICLE_DISPATCH'].includes(role);
+                        if (canPrune) {
+                            try {
+                                const refsToDelete = [];
+                                const seenRefKey = new Set();
+                                bundles.forEach(b => {
+                                    if (!b || !b.kodeTugas) return;
+                                    const kode = String(b.kodeTugas).trim();
+                                    ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'].forEach(col => {
+                                        if (b[col] && typeof b[col] === 'object') {
+                                            const docKey = String(
+                                                col === 'sla_return'
+                                                    ? (b[col].id || b[col].kodeTugasAsal || kode)
+                                                    : (b[col].id || b[col].kodeTugas || kode)
+                                            ).trim();
+                                            if (!docKey) return;
+                                            const rk = `${col}::${docKey}`;
+                                            if (!seenRefKey.has(rk)) {
+                                                seenRefKey.add(rk);
+                                                refsToDelete.push(window.db.collection(col).doc(docKey));
+                                            }
+                                        }
+                                    });
+                                });
+                                const BATCH_LIMIT = 400;
+                                for (let bi = 0; bi < refsToDelete.length; bi += BATCH_LIMIT) {
+                                    const batch = window.db.batch();
+                                    refsToDelete.slice(bi, bi + BATCH_LIMIT).forEach(r => batch.delete(r));
+                                    await batch.commit();
+                                }
+                                if (refsToDelete.length > 0) {
+                                    console.log(`[HOSTING ARCHIVE] ✅ ${bundles.length} trip selesai (>14 hari) diarsipkan ke Hosting & dibersihkan dari Firestore (${refsToDelete.length} dokumen).`);
+                                }
+                            } catch (pruneErr) {
+                                console.warn('[HOSTING ARCHIVE] Prune Firestore notice (data tetap aman):', pruneErr.message || pruneErr);
+                            }
+                        }
+                    }
                     window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { source: 'hosting_archive_save' } }));
                     return true;
                 }
@@ -2382,25 +2535,33 @@ const JNTFirebaseService = {
      * Hanya mencadangkan (backup) trip yang berstatus COMPLETED dari Cloud Firestore ke trip_archive.php di cPanel.
      * TIDAK PERNAH mengunggah ulang (Self-Heal) arsip lama ke Cloud Firestore dan TIDAK PERNAH menghapus data dari Firestore.
      */
-    async syncExistingCompletedTripsToHosting() {
-        if (this._didAutoSyncCompletedToHosting) return;
+    async syncExistingCompletedTripsToHosting(force = false) {
+        if (!force && this._didAutoSyncCompletedToHosting) return;
         this._didAutoSyncCompletedToHosting = true;
 
         try {
+            if (!window.location || !window.location.protocol.startsWith('http')) return;
+            const nowMs = Date.now();
             const deletedSet = this._getDeletedTripIdsSet();
             const incEntry = this._sharedListeners && this._sharedListeners['incoming'];
             const slaEntry = this._sharedListeners && this._sharedListeners['sla_outbound'];
             const monEntry = this._sharedListeners && this._sharedListeners['monitoring_4h'];
+            const retEntry = this._sharedListeners && this._sharedListeners['sla_return'];
+            const rtEntry = this._sharedListeners && this._sharedListeners['sla_roundtrip'];
 
-            const rawInc = (incEntry && incEntry.rawFirestoreDocs) || [];
-            const rawSla = (slaEntry && slaEntry.rawFirestoreDocs) || [];
-            const rawMon = (monEntry && monEntry.rawFirestoreDocs) || [];
+            const rawInc = (incEntry && incEntry.rawFirestoreDocs) || this.getLocalStore('incoming') || [];
+            const rawSla = (slaEntry && slaEntry.rawFirestoreDocs) || this.getLocalStore('sla_outbound') || [];
+            const rawMon = (monEntry && monEntry.rawFirestoreDocs) || this.getLocalStore('monitoring_4h') || [];
+            const rawRet = (retEntry && retEntry.rawFirestoreDocs) || this.getLocalStore('sla_return') || [];
+            const rawRt = (rtEntry && rtEntry.rawFirestoreDocs) || this.getLocalStore('sla_roundtrip') || [];
 
-            if (rawInc.length === 0 && rawSla.length === 0 && rawMon.length === 0) return;
+            if (rawInc.length === 0 && rawSla.length === 0 && rawMon.length === 0 && rawRet.length === 0) return;
 
             const incFsMap = new Map(rawInc.map(d => [d.kodeTugas || d.id, d]));
             const slaFsMap = new Map(rawSla.map(d => [d.kodeTugas || d.id, d]));
             const monFsMap = new Map(rawMon.map(d => [d.kodeTugas || d.id, d]));
+            const retFsMap = new Map(rawRet.map(d => [d.kodeTugasAsal || d.id || d.kodeTugasBalikan || d.kodeTugas, d]));
+            const rtFsMap = new Map(rawRt.map(d => [d.kodeTugas || d.id, d]));
 
             const mergedFirestoreMap = new Map();
             const DEMO_IDS = new Set([
@@ -2409,7 +2570,7 @@ const JNTFirebaseService = {
                 '4234234', 'DBDBDBDB'
             ]);
 
-            // Hanya membaca dokumen yang BENAR-BENAR ADA di snapshot Cloud Firestore saat ini
+            // Gabungkan Outbound
             [...rawInc, ...rawSla, ...rawMon].forEach(item => {
                 if (!item) return;
                 const k = String(item.kodeTugas || item.id || '').trim();
@@ -2423,7 +2584,22 @@ const JNTFirebaseService = {
                 });
             });
 
-            const completedBundles = [];
+            const ARCHIVE_PRUNE_AGE_MS = 14 * 24 * 60 * 60 * 1000; // 14 hari
+            const parseAgeMs = (obj) => {
+                if (!obj) return 0;
+                const candidates = [obj.jamSampaiJKT999, obj.jamSampaiAktual, obj.jamBerangkat, obj.updatedAt, obj.createdAt];
+                for (const c of candidates) {
+                    if (!c) continue;
+                    const dt = (typeof this.parseStandardDate === 'function') ? this.parseStandardDate(c) : new Date(c);
+                    if (dt && !isNaN(dt.getTime())) {
+                        return Math.max(0, nowMs - dt.getTime());
+                    }
+                }
+                return 0;
+            };
+
+            const recentCompletedBundles = [];
+            const oldCompletedBundles = [];
 
             for (const [k, unified] of mergedFirestoreMap.entries()) {
                 if (deletedSet.has(k)) continue;
@@ -2433,20 +2609,233 @@ const JNTFirebaseService = {
                 const isDone = hasValidArr || stUpper === 'COMPLETED' || stUpper === 'SUDAH SELESAI' || stUpper === 'ON TIME' || stUpper === 'LATE';
 
                 if (isDone) {
-                    completedBundles.push({
+                    const bundle = {
                         kodeTugas: k,
                         incoming: incFsMap.get(k) || unified,
                         sla_outbound: slaFsMap.get(k) || unified,
                         monitoring_4h: monFsMap.get(k) || unified
-                    });
+                    };
+                    if (retFsMap.has(k)) bundle.sla_return = retFsMap.get(k);
+                    if (rtFsMap.has(k)) bundle.sla_roundtrip = rtFsMap.get(k);
+
+                    // Hanya prune dari Firestore jika sudah selesai > 14 hari DAN belum ada balikan yang masih aktif berjalan
+                    const retDoc = retFsMap.get(k);
+                    const hasActiveReturn = retDoc && !(
+                        (retDoc.jamSampaiJKT999 && retDoc.jamSampaiJKT999 !== '-') ||
+                        (retDoc.jamSampaiAktual && retDoc.jamSampaiAktual !== '-') ||
+                        String(retDoc.statusBalikan || '').toUpperCase() === 'SUDAH SELESAI' ||
+                        String(retDoc.statusPerjalanan || '').toUpperCase() === 'COMPLETED'
+                    );
+                    const isLiveInFirestore = !unified._archivedInHosting && (slaFsMap.has(k) || incFsMap.has(k) || monFsMap.has(k));
+                    if (isLiveInFirestore && !hasActiveReturn && parseAgeMs(unified) > ARCHIVE_PRUNE_AGE_MS) {
+                        oldCompletedBundles.push(bundle);
+                    } else {
+                        recentCompletedBundles.push(bundle);
+                    }
                 }
             }
 
-            if (completedBundles.length > 0) {
-                await this.saveTripsBatchToHostingArchive(completedBundles, false);
+            // Sertakan juga data Balikan (sla_return) & Monitoring Balikan yang sudah selesai
+            rawRet.forEach(r => {
+                if (!r) return;
+                const asalK = String(r.kodeTugasAsal || r.id || r.kodeTugasBalikan || r.kodeTugas || '').trim();
+                const retK = String(r.kodeTugasBalikan || r.kodeBalikan || r.kodeTugas || '').trim();
+                if (!asalK || deletedSet.has(asalK) || (retK && deletedSet.has(retK))) return;
+                const rawArr = String(r.jamSampaiJKT999 || r.jamSampaiAktual || '').trim();
+                const isDoneRet = Boolean(rawArr && rawArr !== '-') || String(r.statusBalikan || '').toUpperCase() === 'SUDAH SELESAI' || String(r.statusPerjalanan || '').toUpperCase() === 'COMPLETED';
+                if (isDoneRet) {
+                    const retBundle = { kodeTugas: asalK, sla_return: r };
+                    if (retK && monFsMap.has(retK)) retBundle.monitoring_4h = monFsMap.get(retK);
+                    if (rtFsMap.has(asalK)) retBundle.sla_roundtrip = rtFsMap.get(asalK);
+                    if (!r._archivedInHosting && parseAgeMs(r) > ARCHIVE_PRUNE_AGE_MS) {
+                        oldCompletedBundles.push(retBundle);
+                    } else {
+                        recentCompletedBundles.push(retBundle);
+                    }
+                }
+            });
+
+            if (recentCompletedBundles.length > 0) {
+                await this.saveTripsBatchToHostingArchive(recentCompletedBundles, false);
+            }
+            if (oldCompletedBundles.length > 0) {
+                let canPruneNow = true;
+                try {
+                    const lastPruneTs = Number(localStorage.getItem('jnt_last_archive_prune_ts') || 0);
+                    if (!force && lastPruneTs > 0 && (nowMs - lastPruneTs) < 30 * 60 * 1000) {
+                        canPruneNow = false;
+                    }
+                } catch (_) { }
+                const savedOld = await this.saveTripsBatchToHostingArchive(oldCompletedBundles, canPruneNow);
+                if (savedOld && canPruneNow) {
+                    try { localStorage.setItem('jnt_last_archive_prune_ts', String(nowMs)); } catch (_) { }
+                }
             }
         } catch (err) {
             console.debug('[HOSTING ARCHIVE] backup notice:', err.message);
+        }
+    },
+
+    /**
+     * 🔄 FULL DATABASE (FIRESTORE) ↔ HOSTING (CPANEL JSON) SYNCHRONIZATION ENGINE
+     * Menyamakan 100% seluruh koleksi antara Cloud Firestore & Hosting cPanel
+     * untuk SLA Vendor (Berangkat, Balikan, Roundtrip), Monitoring 4 Jam, Dashboard,
+     * Trouble & Laka, Shift Management, Report & Export, dan Master Data.
+     */
+    async syncDatabaseAndHostingFull(onProgress = null) {
+        const report = {
+            ok: false,
+            syncedAt: this.formatStandardDateTime ? this.formatStandardDateTime() : new Date().toISOString(),
+            hostingAvailable: false,
+            firestoreCounts: {},
+            hostingCounts: {},
+            unifiedCounts: {},
+            pushedToHosting: { trips: 0, troubles: 0, shifts: 0, master: 0 },
+            errors: []
+        };
+        const emitStep = (msg) => {
+            try { if (typeof onProgress === 'function') onProgress(msg); } catch (_) { }
+        };
+
+        try {
+            emitStep('1/4 Memuat arsip data terbaru dari Hosting cPanel...');
+            const hostLoaded = await this.loadHostingArchiveData(true);
+            report.hostingAvailable = Boolean(hostLoaded || this._hostingEndpointAvailable);
+
+            const tripCols = ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'];
+            const masterCols = ['master_trips', 'master_vendors', 'master_fleets', 'master_drivers', 'master_reasons'];
+            const allCols = [...tripCols, 'troubles', 'shifts', ...masterCols];
+
+            emitStep('2/4 Mengambil data live dari Cloud Firestore...');
+            const fsData = {};
+            const activeRole = this.getVerifiedRole ? this.getVerifiedRole() : '';
+            for (const col of allCols) {
+                if (activeRole === 'VENDOR' && ['shifts'].includes(col)) {
+                    fsData[col] = [];
+                    report.firestoreCounts[col] = 0;
+                    continue;
+                }
+                let docs = [];
+                if (window.db) {
+                    try {
+                        const qRef = this._buildCollectionQuery(col) || window.db.collection(col);
+                        const snap = await qRef.get();
+                        docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                    } catch (err) {
+                        report.errors.push(`${col}: ${err.message}`);
+                        docs = this.getLocalStore(col) || [];
+                    }
+                } else {
+                    docs = this.getLocalStore(col) || [];
+                }
+                fsData[col] = docs;
+                report.firestoreCounts[col] = docs.length;
+                const archMap = this._hostingArchiveStore && this._hostingArchiveStore[col];
+                report.hostingCounts[col] = archMap instanceof Map ? archMap.size : 0;
+            }
+
+            // 3. Sinkronkan seluruh data live Firestore ke Hosting cPanel JSON agar hosting 100% sesuai database
+            emitStep('3/4 Menyelaraskan data Firestore ke arsip Hosting cPanel...');
+            const isHttp = typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http');
+            if (isHttp) {
+                const headers = await this._getHostingAuthHeaders(true);
+                if (headers['Authorization']) {
+                    // 3a. Trips (incoming, sla_outbound, monitoring_4h, sla_return, sla_roundtrip)
+                    const tripPayload = { action: 'upsert_batch' };
+                    let tripPushTotal = 0;
+                    tripCols.forEach(col => {
+                        if (Array.isArray(fsData[col]) && fsData[col].length > 0) {
+                            tripPayload[col] = fsData[col];
+                            tripPushTotal += fsData[col].length;
+                        }
+                    });
+                    if (tripPushTotal > 0) {
+                        try {
+                            const rTrip = await fetch('trip_archive.php', { method: 'POST', headers, body: JSON.stringify(tripPayload) });
+                            if (rTrip && rTrip.ok) {
+                                report.hostingAvailable = true;
+                                report.pushedToHosting.trips = tripPushTotal;
+                            }
+                        } catch (e) { report.errors.push('trip_archive.php: ' + e.message); }
+                    }
+
+                    // 3b. Troubles
+                    if (Array.isArray(fsData.troubles) && fsData.troubles.length > 0) {
+                        try {
+                            const rTrb = await fetch('trouble_archive.php', {
+                                method: 'POST', headers,
+                                body: JSON.stringify({ action: 'upsert', troubles: fsData.troubles })
+                            });
+                            if (rTrb && rTrb.ok) report.pushedToHosting.troubles = fsData.troubles.length;
+                        } catch (e) { report.errors.push('trouble_archive.php: ' + e.message); }
+                    }
+
+                    // 3c. Shifts
+                    if (Array.isArray(fsData.shifts) && fsData.shifts.length > 0) {
+                        try {
+                            const rSh = await fetch('shift_history.php', {
+                                method: 'POST', headers,
+                                body: JSON.stringify({ shifts: fsData.shifts })
+                            });
+                            if (rSh && rSh.ok) report.pushedToHosting.shifts = fsData.shifts.length;
+                        } catch (e) { report.errors.push('shift_history.php: ' + e.message); }
+                    }
+
+                    // 3d. Master Data (5 koleksi)
+                    const masterPayload = { action: 'upsert' };
+                    let masterPushTotal = 0;
+                    masterCols.forEach(mCol => {
+                        if (Array.isArray(fsData[mCol]) && fsData[mCol].length > 0) {
+                            masterPayload[mCol] = fsData[mCol];
+                            masterPushTotal += fsData[mCol].length;
+                        }
+                    });
+                    if (masterPushTotal > 0) {
+                        try {
+                            const rMas = await fetch('master_data.php', { method: 'POST', headers, body: JSON.stringify(masterPayload) });
+                            if (rMas && rMas.ok) report.pushedToHosting.master = masterPushTotal;
+                        } catch (e) { report.errors.push('master_data.php: ' + e.message); }
+                    }
+                }
+            }
+
+            // 4. Gabungkan hasil akhir & refresh seluruh cache lokal + subscriber di semua menu
+            emitStep('4/4 Memperbarui tampilan & cache seluruh menu...');
+            for (const col of allCols) {
+                const entry = this._sharedListeners && this._sharedListeners[col];
+                if (entry) entry.rawFirestoreDocs = fsData[col];
+                const unified = this._mergeWithHostingArchive(col, fsData[col]);
+                report.unifiedCounts[col] = unified.length;
+                this.saveLocalStore(col, unified);
+                this._cachedSubData = this._cachedSubData || {};
+                this._cachedSubData[col] = unified;
+                if (entry) {
+                    entry.lastDocs = unified;
+                    entry.subscribers.forEach(fn => { try { fn(unified); } catch (_) { } });
+                }
+            }
+
+            // Sync ulang estimasi SLA rute dari cloud
+            if (typeof this.syncRouteSLAOverridesFromCloud === 'function') {
+                await this.syncRouteSLAOverridesFromCloud(true).catch(() => { });
+            }
+
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem('jnt_last_full_sync_report', JSON.stringify(report));
+                }
+                if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                    window.dispatchEvent(new CustomEvent('jnt_hosting_archive_synced', { detail: report }));
+                    window.dispatchEvent(new CustomEvent('jnt_notif_source_synced', { detail: { colName: 'full_sync' } }));
+                    window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { source: 'full_sync', collections: allCols } }));
+                }
+            } catch (_) { }
+
+            report.ok = true;
+            return report;
+        } catch (err) {
+            report.errors.push(err.message || String(err));
+            return report;
         }
     },
 
@@ -2455,6 +2844,26 @@ const JNTFirebaseService = {
      * Menjamin setiap koleksi (termasuk 5 koleksi Master Data) menggunakan onSnapshot Cloud Firestore sebagai sumber utama.
      * Ketika snapshot diterima dari server Firestore, cache lokal (RAM & localStorage) langsung diganti 100% dengan data server.
      */
+    _getCollectionQuerySignature(colName) {
+        const vendorScopedCols = new Set([
+            'incoming',
+            'sla_outbound',
+            'monitoring_4h',
+            'sla_return',
+            'sla_roundtrip',
+            'troubles',
+            'master_fleets'
+        ]);
+        const role = this.getVerifiedRole ? this.getVerifiedRole() : '';
+        if (role === 'VENDOR' && vendorScopedCols.has(colName)) {
+            const scope = this.getActiveVendorScope ? this.getActiveVendorScope() : null;
+            if (scope && scope.fullName) {
+                return `VENDOR:${scope.fullName}`;
+            }
+        }
+        return `ALL:${role === 'VENDOR' ? 'VENDOR_UNSCOPED' : 'INTERNAL'}`;
+    },
+
     _buildCollectionQuery(colName) {
         if (!window.db) return null;
         const baseCol = window.db.collection(colName);
@@ -2481,14 +2890,23 @@ const JNTFirebaseService = {
         if (!this._sharedListeners) return;
         Object.keys(this._sharedListeners).forEach(colName => {
             const entry = this._sharedListeners[colName];
-            if (entry && typeof entry.restart === 'function') {
-                entry.restart();
-            }
+            if (!entry || typeof entry.restart !== 'function') return;
+            const nextSig = this._getCollectionQuerySignature(colName);
+            // ⚡ KUOTA OPTIMIZATION: Jangan restart listener onSnapshot jika filter vendor sudah sama persis!
+            if (entry.querySignature && entry.querySignature === nextSig) return;
+            entry.restart();
         });
     },
 
     _attachSharedSnapshot(colName, onDocs, onError) {
         this._sharedListeners = this._sharedListeners || {};
+        // Otomatis muat arsip Hosting cPanel 1x di latar belakang (0 Firestore Read) agar data Hosting + DB langsung sinkron di setiap menu
+        if (!this._didTriggerAutoHostingLoad && typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http')) {
+            this._didTriggerAutoHostingLoad = true;
+            setTimeout(() => {
+                this.loadHostingArchiveData(false).catch(() => { });
+            }, 350);
+        }
         let entry = this._sharedListeners[colName];
 
         if (!entry) {
@@ -2499,6 +2917,7 @@ const JNTFirebaseService = {
                 lastDocs: null,
                 unsubFirestore: null,
                 authUnsub: null,
+                querySignature: null,
                 restart: null
             };
             this._sharedListeners[colName] = entry;
@@ -2509,6 +2928,7 @@ const JNTFirebaseService = {
                     entry.unsubFirestore();
                     entry.unsubFirestore = null;
                 }
+                entry.querySignature = this._getCollectionQuerySignature(colName);
                 // Role VENDOR tidak diizinkan membaca koleksi shifts, users, atau audit_logs di Firestore Rules
                 const activeRole = this.getVerifiedRole ? this.getVerifiedRole() : '';
                 if (activeRole === 'VENDOR' && ['shifts', 'users', 'audit_logs'].includes(colName)) {
@@ -2540,8 +2960,8 @@ const JNTFirebaseService = {
                                 }
                             } catch (_) { }
                         }
-                        // Backup satu arah ke cPanel (Firestore -> cPanel JSON) di latar belakang
-                        if (['incoming', 'sla_outbound', 'monitoring_4h'].includes(colName) && rawDocs.length > 0) {
+                        // Backup otomatis ke cPanel (Firestore -> cPanel JSON) di latar belakang untuk Outbound & Balikan
+                        if (['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return'].includes(colName) && rawDocs.length > 0) {
                             if (this._autoArchiveTimer) clearTimeout(this._autoArchiveTimer);
                             this._autoArchiveTimer = setTimeout(() => {
                                 this.syncExistingCompletedTripsToHosting();
@@ -5886,24 +6306,18 @@ const JNTFirebaseService = {
         };
         window.addEventListener('jnt_data_updated', localHandler);
 
+        // ⚡ KUOTA OPTIMIZATION: Cukup buka 1 listener onSnapshot ('sla_outbound') — memangkas 67% Read di Dashboard & 50% di SLA Vendor!
+        // Data incoming & monitoring_4h tetap digabung dari Cache Lokal / Arsip Hosting tanpa membuka 2 listener penuh tambahan.
         const unsubSla = this._attachSharedSnapshot('sla_outbound', (docs) => {
             slaCache = docs;
-            scheduleEmitSLA(false);
-        });
-        const unsubInc = this._attachSharedSnapshot('incoming', (docs) => {
-            incCache = docs;
-            scheduleEmitSLA(false);
-        });
-        const unsubMon = this._attachSharedSnapshot('monitoring_4h', (docs) => {
-            monCache = docs;
+            incCache = this.getLocalStore('incoming') || [];
+            monCache = this.getLocalStore('monitoring_4h') || [];
             scheduleEmitSLA(false);
         });
 
         return () => {
             window.removeEventListener('jnt_data_updated', localHandler);
             if (typeof unsubSla === 'function') unsubSla();
-            if (typeof unsubInc === 'function') unsubInc();
-            if (typeof unsubMon === 'function') unsubMon();
         };
     },
 
@@ -6312,6 +6726,15 @@ const JNTFirebaseService = {
         // 3. Hitung ulang SLA Roundtrip
         await this.recalculateSLARoundtrip(kodeAsal);
 
+        // 3B. Backup otomatis ke arsip Hosting cPanel jika perjalanan balikan sudah selesai
+        if (isFinished) {
+            this.saveTripsBatchToHostingArchive([{
+                kodeTugas: kodeAsal,
+                sla_return: enrichedReturn,
+                monitoring_4h: monPayload
+            }], false).catch(() => { });
+        }
+
         // 4. Log Audit Trail
         await this.logAuditEvent({
             waktu: this.formatStandardDateTime(),
@@ -6531,16 +6954,14 @@ const JNTFirebaseService = {
         };
         window.addEventListener('jnt_data_updated', localHandler);
 
+        // ⚡ KUOTA OPTIMIZATION: Hapus listener duplikat koleksi 'incoming' (semua trip sudah 100% sinkron di sla_outbound & monitoring_4h)
         const unsub1 = this._attachSharedSnapshot('sla_outbound', (docs) => {
             slaCache = docs;
+            incCache = this.getLocalStore('incoming') || [];
             scheduleEmit(false);
         });
         const unsub2 = this._attachSharedSnapshot('monitoring_4h', (docs) => {
             monCache = docs;
-            scheduleEmit(false);
-        });
-        const unsub3 = this._attachSharedSnapshot('incoming', (docs) => {
-            incCache = docs;
             scheduleEmit(false);
         });
         const unsub4 = this._attachSharedSnapshot('sla_return', (docs) => {
@@ -6552,7 +6973,6 @@ const JNTFirebaseService = {
             window.removeEventListener('jnt_data_updated', localHandler);
             if (typeof unsub1 === 'function') unsub1();
             if (typeof unsub2 === 'function') unsub2();
-            if (typeof unsub3 === 'function') unsub3();
             if (typeof unsub4 === 'function') unsub4();
         };
     },
@@ -6761,12 +7181,10 @@ const JNTFirebaseService = {
         };
         window.addEventListener('jnt_data_updated', localHandler);
 
+        // ⚡ KUOTA OPTIMIZATION: Hapus listener duplikat koleksi 'incoming' (semua trip sudah 100% sinkron di sla_outbound & monitoring_4h)
         const unsubSla = this._attachSharedSnapshot('sla_outbound', (docs) => {
             slaCache = docs;
-            scheduleEmitMon(false);
-        });
-        const unsubInc = this._attachSharedSnapshot('incoming', (docs) => {
-            incCache = docs;
+            incCache = this.getLocalStore('incoming') || [];
             scheduleEmitMon(false);
         });
         const unsubRet = this._attachSharedSnapshot('sla_return', (docs) => {
@@ -6781,7 +7199,6 @@ const JNTFirebaseService = {
         return () => {
             window.removeEventListener('jnt_data_updated', localHandler);
             if (typeof unsubSla === 'function') unsubSla();
-            if (typeof unsubInc === 'function') unsubInc();
             if (typeof unsubRet === 'function') unsubRet();
             if (typeof unsubMon === 'function') unsubMon();
         };
@@ -7454,7 +7871,9 @@ const JNTFirebaseService = {
             await this.deleteDoc('troubles', targetId).catch(() => { });
         }
 
-        // 2. Bersihkan cache RAM, localStorage, dan hosting archive store
+        // 2. Bersihkan cache RAM, localStorage, tombstone, dan hosting archive store
+        this._markMiscDocDeleted('troubles', targetId);
+        this._markMiscDocDeleted('troubles', docIdToDelete);
         const matchRemoved = (t) => !t || (t.incidentId !== targetId && t.id !== targetId && t._docId !== targetId && t.incidentId !== docIdToDelete && t.id !== docIdToDelete);
         if (this._cachedSubData && Array.isArray(this._cachedSubData.troubles)) {
             this._cachedSubData.troubles = this._cachedSubData.troubles.filter(matchRemoved);

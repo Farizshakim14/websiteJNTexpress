@@ -54,6 +54,15 @@ function jnt_read_archive_store($filePath) {
     return $def;
 }
 
+function jnt_resolve_trip_doc_key($col, $doc, $fallbackKode = '') {
+    if ($col === 'sla_return') {
+        $k = trim((string)($doc['kodeTugasAsal'] ?? $doc['kodeAsal'] ?? $doc['id'] ?? $doc['kodeTugasBalikan'] ?? $doc['kodeTugas'] ?? $fallbackKode));
+        return $k !== '' ? $k : $fallbackKode;
+    }
+    $k = trim((string)($doc['kodeTugas'] ?? $doc['id'] ?? $fallbackKode));
+    return $k !== '' ? $k : $fallbackKode;
+}
+
 // 1. GET: Ambil seluruh riwayat trip yang diarsipkan di hosting untuk digabung (auto-merge) ke UI
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $store = jnt_read_archive_store($archiveFile);
@@ -142,7 +151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 foreach ($collections as $col) {
                     if (isset($payload[$col]) && is_array($payload[$col])) {
                         $doc = $payload[$col];
-                        $docKey = trim((string)($doc['kodeTugas'] ?? $doc['id'] ?? $kode));
+                        $docKey = jnt_resolve_trip_doc_key($col, $doc, $kode);
                         if ($docKey === '') $docKey = $kode;
                         $doc['id'] = $doc['id'] ?? $docKey;
                         $doc['kodeTugas'] = $doc['kodeTugas'] ?? $docKey;
@@ -155,7 +164,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } else {
             // upsert_batch: mendukung format { trips: [ { kodeTugas, incoming, sla_outbound, monitoring_4h, ... } ] }
-            // maupun format per-koleksi { incoming: [...], sla_outbound: [...], monitoring_4h: [...] }
+            // maupun format per-koleksi { incoming: [...], sla_outbound: [...], monitoring_4h: [...], sla_return: [...] }
             if (isset($payload['trips']) && is_array($payload['trips'])) {
                 foreach ($payload['trips'] as $bundle) {
                     if (!is_array($bundle)) continue;
@@ -163,7 +172,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     foreach ($collections as $col) {
                         if (isset($bundle[$col]) && is_array($bundle[$col])) {
                             $doc = $bundle[$col];
-                            $docKey = trim((string)($doc['kodeTugas'] ?? $doc['id'] ?? $kode));
+                            $docKey = jnt_resolve_trip_doc_key($col, $doc, $kode);
                             if ($docKey === '') continue;
                             $doc['id'] = $doc['id'] ?? $docKey;
                             $doc['kodeTugas'] = $doc['kodeTugas'] ?? $docKey;
@@ -180,7 +189,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (isset($payload[$col]) && is_array($payload[$col])) {
                     foreach ($payload[$col] as $doc) {
                         if (!is_array($doc)) continue;
-                        $docKey = trim((string)($doc['kodeTugas'] ?? $doc['id'] ?? ''));
+                        $docKey = jnt_resolve_trip_doc_key($col, $doc, '');
                         if ($docKey === '') continue;
                         $doc['id'] = $doc['id'] ?? $docKey;
                         $doc['kodeTugas'] = $doc['kodeTugas'] ?? $docKey;

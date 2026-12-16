@@ -1230,9 +1230,15 @@
                 }
             }
 
-            // Sinkronisasi Real-Time saat Estimasi SLA & Spare Waktu diubah dari Menu Pengaturan
+            // Sinkronisasi Real-Time saat Estimasi SLA diubah atau saat Hosting ↔ Database selesai disinkronkan
             window.addEventListener('jnt_route_sla_updated', function () {
                 updateExecutiveDashboard();
+            });
+            window.addEventListener('jnt_hosting_archive_synced', function () {
+                if (typeof JNTFirebaseService !== 'undefined') {
+                    _rawSlaMap.clear();
+                    mergeAndEmit(JNTFirebaseService.getLocalStore('sla_outbound') || []);
+                }
             });
 
             // Tanggal & Jam Topbar dikelola terpusat oleh app.js

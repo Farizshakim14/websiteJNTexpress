@@ -104,17 +104,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ];
             } else {
                 $newSid = $sessionId !== '' ? $sessionId : (base_convert((string)$nowMs, 10, 36) . substr(bin2hex(random_bytes(5)), 0, 8));
+                $lastLoginStr = trim((string)($payload['lastLogin'] ?? ''));
                 $sessions[$key] = [
                     'username' => strtolower($username),
                     'sessionId' => $newSid,
                     'lastSeen' => $nowMs,
+                    'lastLogin' => $lastLoginStr !== '' ? $lastLoginStr : ($existing['lastLogin'] ?? ''),
                     'userAgent' => $userAgent
                 ];
                 $response = [
                     'success' => true,
                     'ok' => true,
                     'sessionId' => $newSid,
-                    'lastSeen' => $nowMs
+                    'lastSeen' => $nowMs,
+                    'lastLogin' => $sessions[$key]['lastLogin']
                 ];
             }
         } elseif ($action === 'heartbeat') {
@@ -126,10 +129,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'message' => 'Sesi telah digantikan oleh perangkat lain.'
                 ];
             } else {
+                $lastLoginStr = trim((string)($payload['lastLogin'] ?? ''));
                 $sessions[$key] = [
                     'username' => strtolower($username),
                     'sessionId' => $sessionId !== '' ? $sessionId : ($existing['sessionId'] ?? ''),
                     'lastSeen' => $nowMs,
+                    'lastLogin' => $lastLoginStr !== '' ? $lastLoginStr : ($existing['lastLogin'] ?? ''),
                     'userAgent' => $userAgent ?: ($existing['userAgent'] ?? '')
                 ];
                 $response = [
