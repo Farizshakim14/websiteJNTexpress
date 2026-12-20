@@ -8,6 +8,10 @@ if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === basename(__FILE__)) {
     exit;
 }
 
+// Nonaktifkan tampilan error PHP mentah ke klien demi keamanan & integritas JSON
+@ini_set('display_errors', '0');
+@ini_set('html_errors', '0');
+
 function jnt_apply_cors_headers($methods = 'GET, POST, OPTIONS') {
     $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
     $host = $_SERVER['HTTP_HOST'] ?? '';
@@ -30,7 +34,8 @@ function jnt_apply_cors_headers($methods = 'GET, POST, OPTIONS') {
         header('Vary: Origin');
     }
     header('Access-Control-Allow-Methods: ' . $methods);
-    header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
+    header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, If-None-Match');
+    header('Access-Control-Expose-Headers: ETag');
     header('Content-Type: application/json; charset=utf-8');
     header('X-Content-Type-Options: nosniff');
 
@@ -181,6 +186,34 @@ function jnt_require_firebase_auth() {
     }
 
     return $user;
+}
+
+function jnt_enable_gzip_output() {
+    if (headers_sent()) return;
+    $enc = $_SERVER['HTTP_ACCEPT_ENCODING'] ?? '';
+    if (stripos($enc, 'gzip') === false) return;
+    if (ini_get('zlib.output_compression')) return;
+    if (function_exists('ob_gzhandler') && !in_array('ob_gzhandler', ob_list_handlers(), true)) {
+        @ob_start('ob_gzhandler');
+    }
+}
+
+function jnt_handle_file_etag($filePath, $extraKey = '') {
+    $mtime = file_exists($filePath) ? (int)@filemtime($filePath) : 0;
+    $fsize = file_exists($filePath) ? (int)@filesize($filePath) : 0;
+    $etag = '"' . md5($mtime . ':' . $fsize . ':' . (string)$extraKey) . '"';
+    header('ETag: ' . $etag);
+    header('Cache-Control: private, no-cache');
+
+    $ifNoneMatch = trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
+    if ($ifNoneMatch !== '') {
+        $cleanClient = str_replace('W/', '', $ifNoneMatch);
+        if ($cleanClient === $etag || trim($cleanClient, '"') === trim($etag, '"')) {
+            http_response_code(304);
+            exit;
+        }
+    }
+    return $etag;
 }
 
 function jnt_ensure_htaccess_block($dirPath, $denyAll = false) {

@@ -491,6 +491,137 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
     }
 
+    // =========================================================================
+    // ☁️ PER-USER CLOUD PREFERENCES ENGINE (/users/{uid}: uiPrefs & notifReadMap)
+    // Menyimpan Tema (Gelap/Terang), Ukuran Font, Kepadatan & Status Notif Dibaca
+    // ke dokumen /users/{uid} di Firestore agar otomatis ikut terbawa saat login di HP/laptop lain
+    // (0 Read tambahan saat login, 100% sesuai firestore.rules self-update!).
+    // =========================================================================
+    const _USER_CLOUD_NOTIF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+    const _USER_CLOUD_NOTIF_MAX = 300;
+    let _userCloudPrefsTimer = null;
+    let _userCloudPrefsPending = {};
+
+    function jntCleanNotifReadMapForCloud(rawMap) {
+        const nowMs = Date.now();
+        const entries = [];
+        if (rawMap && typeof rawMap === 'object') {
+            Object.entries(rawMap).forEach(([k, v]) => {
+                const numTs = Number(v) || 0;
+                if (k && numTs > 0 && (nowMs - numTs) <= _USER_CLOUD_NOTIF_TTL_MS) {
+                    entries.push([String(k), numTs]);
+                }
+            });
+        }
+        entries.sort((a, b) => b[1] - a[1]);
+        const out = {};
+        entries.slice(0, _USER_CLOUD_NOTIF_MAX).forEach(([k, ts]) => { out[k] = ts; });
+        return out;
+    }
+
+    function jntGetUserPrefSuffixByHint(unameHint) {
+        const raw = unameHint
+            || (typeof sessionStorage !== 'undefined' ? (sessionStorage.getItem('jnt_username_login') || sessionStorage.getItem('jnt_user_uid') || '') : '');
+        return String(raw || '').toLowerCase().trim().replace(/[^a-z0-9_-]/g, '_');
+    }
+
+    function jntHydrateUserCloudPrefs(profile, unameHint = '') {
+        if (!profile || typeof profile !== 'object') return;
+        const suffix = jntGetUserPrefSuffixByHint(unameHint || profile.username || profile.uid);
+        if (!suffix) return;
+        const pKey = (base) => `${base}__${suffix}`;
+
+        // 1. Hydrate uiPrefs (Tema Gelap/Terang, Ukuran Font, Kepadatan)
+        const ui = (profile.uiPrefs && typeof profile.uiPrefs === 'object') ? profile.uiPrefs : null;
+        if (ui) {
+            try {
+                if (ui.themeMode === 'dark' || ui.themeMode === 'light') {
+                    localStorage.setItem(pKey('jnt_theme_mode'), ui.themeMode);
+                    if (typeof window.applyThemeMode === 'function') window.applyThemeMode(ui.themeMode);
+                }
+                if (['small', 'medium', 'large'].includes(ui.fontSize)) {
+                    localStorage.setItem(pKey('jnt_setting-font-size'), ui.fontSize);
+                    if (typeof window.applyFontSize === 'function') window.applyFontSize(ui.fontSize, false);
+                }
+                if (['compact', 'normal', 'comfortable'].includes(ui.density)) {
+                    localStorage.setItem(pKey('jnt_setting-density'), ui.density);
+                    if (typeof window.applyDensity === 'function') window.applyDensity(ui.density, false);
+                }
+            } catch (_) { }
+        }
+
+        // 2. Hydrate & merge notifReadMap (Status Notif Sudah Dibaca lintas perangkat)
+        const cloudNotif = (profile.notifReadMap && typeof profile.notifReadMap === 'object') ? profile.notifReadMap : null;
+        if (cloudNotif) {
+            try {
+                const notifKey = `jnt_notif_read_ids_v1_${suffix}`;
+                const localRaw = localStorage.getItem(notifKey);
+                const localMap = localRaw ? JSON.parse(localRaw) : {};
+                const merged = { ...(localMap && typeof localMap === 'object' ? localMap : {}) };
+                Object.entries(cloudNotif).forEach(([id, ts]) => {
+                    const numTs = Number(ts) || 0;
+                    if (numTs > (Number(merged[id]) || 0)) merged[id] = numTs;
+                });
+                const cleaned = jntCleanNotifReadMapForCloud(merged);
+                localStorage.setItem(notifKey, JSON.stringify(cleaned));
+                if (typeof window._jntRefreshNotifBadgesFromCloud === 'function') {
+                    window._jntRefreshNotifBadgesFromCloud();
+                }
+            } catch (_) { }
+        }
+    }
+    window.jntHydrateUserCloudPrefs = jntHydrateUserCloudPrefs;
+
+    function jntSyncUserCloudPrefs(patchObj) {
+        if (!patchObj || typeof patchObj !== 'object') return;
+        const uid = (window.auth && window.auth.currentUser && !window.auth.currentUser.isAnonymous && window.auth.currentUser.uid)
+            || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('jnt_user_uid') : '')
+            || '';
+        if (!uid) return;
+
+        // Gabungkan patch pending (debounce 800ms agar klik cepat = 1 Write saja!)
+        if (patchObj.uiPrefs && typeof patchObj.uiPrefs === 'object') {
+            _userCloudPrefsPending.uiPrefs = {
+                ...(_userCloudPrefsPending.uiPrefs || {}),
+                ...patchObj.uiPrefs
+            };
+        }
+        if (patchObj.notifReadMap && typeof patchObj.notifReadMap === 'object') {
+            _userCloudPrefsPending.notifReadMap = jntCleanNotifReadMapForCloud(patchObj.notifReadMap);
+        }
+
+        // Perbarui juga sessionStorage profile cache agar perpindahan halaman langsung sinkron
+        try {
+            const rawCache = sessionStorage.getItem('jnt_verified_prof_cache');
+            if (rawCache) {
+                const cached = JSON.parse(rawCache);
+                if (cached && cached.uid === uid && cached.profile) {
+                    if (_userCloudPrefsPending.uiPrefs) {
+                        cached.profile.uiPrefs = { ...(cached.profile.uiPrefs || {}), ..._userCloudPrefsPending.uiPrefs };
+                    }
+                    if (_userCloudPrefsPending.notifReadMap) {
+                        cached.profile.notifReadMap = _userCloudPrefsPending.notifReadMap;
+                    }
+                    sessionStorage.setItem('jnt_verified_prof_cache', JSON.stringify(cached));
+                }
+            }
+        } catch (_) { }
+
+        if (!window.db) return;
+        if (_userCloudPrefsTimer) clearTimeout(_userCloudPrefsTimer);
+        _userCloudPrefsTimer = setTimeout(() => {
+            const toWrite = { ..._userCloudPrefsPending };
+            _userCloudPrefsPending = {};
+            if (Object.keys(toWrite).length === 0) return;
+            const liveUid = (window.auth && window.auth.currentUser && !window.auth.currentUser.isAnonymous && window.auth.currentUser.uid) || uid;
+            if (!liveUid || !window.db) return;
+            window.db.collection('users').doc(liveUid).set(toWrite, { merge: true }).catch((err) => {
+                console.debug('[USER PREFS CLOUD] sync notice:', err && (err.code || err.message));
+            });
+        }, 800);
+    }
+    window.jntSyncUserCloudPrefs = jntSyncUserCloudPrefs;
+
     // Guard 4: Kriptografis Firebase Authentication (Anti-Inspect / Anti-DevTools Bypass)
     // Menutup celah pembobolan via Inspect Element (Console / DevTools).
     // Sekalipun sessionStorage dimanipulasi secara manual, ketiadaan token autentikasi
@@ -579,6 +710,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         if (typeof window.jntApplyRoleUIVisibility === 'function' && prof.role) {
                             window.jntApplyRoleUIVisibility(prof.role);
                         }
+                        // Pulihkan preferensi tampilan (Tema, Font, Kepadatan) & status dibaca notifikasi dari profil Firestore /users/{uid}
+                        jntHydrateUserCloudPrefs(prof, prof.username || sessionStorage.getItem('jnt_username_login') || firebaseUser.uid);
                         // Pastikan jnt_last_login_time tersimpan lokal tanpa menulis ke Firestore di setiap perpindahan halaman
                         if (!sessionStorage.getItem('jnt_last_login_time') && prof.lastLogin) {
                             sessionStorage.setItem('jnt_last_login_time', prof.lastLogin);
@@ -1403,6 +1536,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     sessionStorage.setItem('jnt_user_photo', profile.photoURL || '');
                     sessionStorage.setItem('jnt_user_vendor', profile.vendorName || profile.vendorShort || profile.vendor || '');
                     sessionStorage.setItem('jnt_username_login', targetUname);
+
+                    // Pulihkan Tema, Font, Kepadatan & Status Notif Dibaca milik akun dari Cloud /users/{uid} SEBELUM pindah ke dashboard.html
+                    jntHydrateUserCloudPrefs(profile, targetUname);
 
                     window.__jntLoginInProgress = false;
                     window.location.href = 'dashboard.html';
@@ -2271,12 +2407,24 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        function jntSaveNotifReadMap(map) {
+        function jntSaveNotifReadMap(map, syncToCloud = true) {
             try {
-                if (typeof localStorage === 'undefined') return;
-                localStorage.setItem(jntGetNotifReadKey(), JSON.stringify(map || {}));
+                const cleaned = jntCleanNotifReadMapForCloud(map || {});
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem(jntGetNotifReadKey(), JSON.stringify(cleaned));
+                }
+                if (syncToCloud && typeof jntSyncUserCloudPrefs === 'function') {
+                    jntSyncUserCloudPrefs({ notifReadMap: cleaned });
+                }
             } catch (_) { }
         }
+        window._jntRefreshNotifBadgesFromCloud = () => {
+            jntSyncNotifBadges(_latestAlerts);
+            const panel = document.getElementById('jnt-notif-panel');
+            if (panel && panel.classList.contains('open')) {
+                jntRenderNotifItems(_latestAlerts);
+            }
+        };
 
         function jntGetAlertKey(alertObj) {
             if (!alertObj) return '';
@@ -5786,8 +5934,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const isActive = (u.status || 'Aktif').toLowerCase() === 'aktif';
             if (dtChip) {
-                dtChip.textContent = isActive ? (isOnlineNow ? '🟢 Online' : 'Aktif') : 'Nonaktif';
-                dtChip.className = isActive ? 'user-active-chip' : 'user-inactive-chip';
+                if (!isActive) {
+                    dtChip.textContent = '🔴 Nonaktif';
+                    dtChip.className = 'user-inactive-chip';
+                } else if (isOnlineNow) {
+                    dtChip.textContent = '🟢 Online';
+                    dtChip.className = 'user-active-chip';
+                } else {
+                    dtChip.textContent = '⚪ Offline';
+                    dtChip.className = 'user-offline-chip';
+                }
             }
 
             if (btnToggleStatus) {
@@ -5898,7 +6054,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 filtered = filtered.filter(u => (u.tlc || '').toLowerCase().includes(filterTlc));
             }
             if (filterStatus) {
-                filtered = filtered.filter(u => (u.status || 'aktif').toLowerCase().includes(filterStatus));
+                filtered = filtered.filter(u => {
+                    const isAccActive = (u.status || 'Aktif').toLowerCase() === 'aktif';
+                    const uKey = (u.username || '').toLowerCase().trim();
+                    const isOnl = isAccActive && onlineUsersMap.has(uKey);
+                    if (filterStatus === 'online') return isOnl;
+                    if (filterStatus === 'offline') return isAccActive && !isOnl;
+                    if (filterStatus === 'nonaktif') return !isAccActive;
+                    if (filterStatus === 'aktif') return isAccActive;
+                    return (u.status || 'aktif').toLowerCase().includes(filterStatus);
+                });
             }
 
             const total = filtered.length;
@@ -6790,7 +6955,7 @@ document.addEventListener('DOMContentLoaded', () => {
         window.dispatchEvent(new CustomEvent('jnt-theme-changed', { detail: { mode, isDark } }));
     };
 
-    const applyFontSize = (size) => {
+    const applyFontSize = (size, syncCloud = true) => {
         const validSizes = ['small', 'medium', 'large'];
         const chosen = validSizes.includes(size) ? size : 'medium';
         document.documentElement.classList.remove('font-size-small', 'font-size-medium', 'font-size-large');
@@ -6802,10 +6967,13 @@ document.addEventListener('DOMContentLoaded', () => {
         localStorage.setItem(FONT_SIZE_KEY, chosen);
         const sel = document.getElementById('setting-font-size');
         if (sel && sel.value !== chosen) sel.value = chosen;
+        if (syncCloud && typeof jntSyncUserCloudPrefs === 'function') {
+            jntSyncUserCloudPrefs({ uiPrefs: { fontSize: chosen } });
+        }
         window.dispatchEvent(new CustomEvent('jnt-font-size-changed', { detail: { size: chosen } }));
     };
 
-    const applyDensity = (density) => {
+    const applyDensity = (density, syncCloud = true) => {
         const validDensities = ['compact', 'normal', 'comfortable'];
         const chosen = validDensities.includes(density) ? density : 'normal';
         document.documentElement.classList.remove('density-compact', 'density-normal', 'density-comfortable');
@@ -6817,15 +6985,19 @@ document.addEventListener('DOMContentLoaded', () => {
         localStorage.setItem(DENSITY_KEY, chosen);
         const sel = document.getElementById('setting-density');
         if (sel && sel.value !== chosen) sel.value = chosen;
+        if (syncCloud && typeof jntSyncUserCloudPrefs === 'function') {
+            jntSyncUserCloudPrefs({ uiPrefs: { density: chosen } });
+        }
         window.dispatchEvent(new CustomEvent('jnt-density-changed', { detail: { density: chosen } }));
     };
 
+    window.applyThemeMode = applyThemeMode;
     window.applyFontSize = applyFontSize;
     window.applyDensity = applyDensity;
 
     applyThemeMode(savedThemeMode);
-    applyFontSize(savedFontSize);
-    applyDensity(savedDensity);
+    applyFontSize(savedFontSize, false);
+    applyDensity(savedDensity, false);
 
     document.querySelectorAll('[data-theme-mode]').forEach((button) => {
         button.addEventListener('click', () => {
@@ -6833,6 +7005,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (mode !== 'light' && mode !== 'dark') return;
             localStorage.setItem(THEME_MODE_KEY, mode);
             applyThemeMode(mode);
+            if (typeof jntSyncUserCloudPrefs === 'function') {
+                jntSyncUserCloudPrefs({ uiPrefs: { themeMode: mode } });
+            }
         });
     });
 

@@ -57,6 +57,8 @@
     </script>
     <!-- CSS Style -->
     <link rel="stylesheet" href="styles.css">
+    <!-- ExcelJS untuk Export Excel Resmi (.xlsx) dengan Native Table & Styling Rapi -->
+    <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" defer></script>
 </head>
 
 <body class="light-body-theme">
@@ -448,8 +450,9 @@
                                 onclick="handleTopUpdateSLAClick()" style="display: none;">
                                 &#9999;&#65039; Update SLA
                             </button>
-                            <button class="btn-sla-secondary-action btn-sla-export-official" onclick="exportOfficialSLAExcel()"
-                                title="Download Laporan Excel SLA Format Resmi J&T Express">
+                            <button class="btn-sla-secondary-action btn-sla-export-official" id="btn-export-sla-outbound"
+                                onclick="exportOfficialSLAExcel()"
+                                title="Download Laporan Excel (.xlsx) sesuai Sheet Vendor aktif">
                                 &#128229; Export Excel Resmi
                             </button>
                         </div>
@@ -525,8 +528,7 @@
                             <div class="per-page-row"
                                 style="font-size: 12px; color: #94A3B8; display: flex; align-items: center; gap: 6px;">
                                 <span>Tampilkan</span>
-                                <select id="sla-outbound-per-page" class="inc-per-page"
-                                    style="padding: 4px 8px; border-radius: 6px; border: 1px solid #334155; font-weight: 600; background: #0F172A; color: #F8FAFC;">
+                                <select id="sla-outbound-per-page" class="inc-per-page">
                                     <option value="10" selected>10</option>
                                     <option value="25">25</option>
                                     <option value="50">50</option>
@@ -544,24 +546,21 @@
                     <div class="sla-card-header-bar">
                         <div class="sla-card-title-group">
                             <h3 class="sla-card-title" id="title-sla-return">Perhitungan SLA Balikan (Return Trip)</h3>
-                            <span class="sla-card-badge"
-                                style="background:#EFF6FF; border-color:#BFDBFE; color:#2563EB;">&#9679; RETURN
-                                TRIP</span>
                         </div>
                         <div class="sla-card-actions">
                             <button class="btn-sla-primary-action" id="btn-input-balikan"
                                 onclick="openAddSLAReturnModal()" style="display: none;">
-                                <span>🔄</span> Input Keberangkatan Balikan
+                                &#128666; Input Balikan
                             </button>
                             <button class="btn-sla-secondary-action" id="btn-update-sla-return"
                                 onclick="handleTopUpdateSLAReturnClick()">
-                                <span>🏁</span> Selesaikan Balikan
+                                &#9999;&#65039; Update SLA
                             </button>
-                            <a href="monitoring.html?tab=return" class="btn-sla-secondary-action"
-                                style="text-decoration:none; display:inline-flex; align-items:center; gap:4px; background:#EFF6FF; color:#1D4ED8; border-color:#BFDBFE;"
-                                title="Buka Monitoring 4 Jam Tab Balikan">
-                                <span>⏱️</span> Monitoring Balikan
-                            </a>
+                            <button class="btn-sla-secondary-action btn-sla-export-official" id="btn-export-sla-return"
+                                onclick="exportOfficialSLAExcel()"
+                                title="Download Laporan Excel SLA Balikan (.xlsx) sesuai Sheet Vendor aktif">
+                                &#128229; Export Excel Resmi
+                            </button>
                         </div>
                     </div>
 
@@ -635,8 +634,7 @@
                             <div class="per-page-row"
                                 style="font-size: 12px; color: #94A3B8; display: flex; align-items: center; gap: 6px;">
                                 <span>Tampilkan</span>
-                                <select id="sla-return-per-page" class="inc-per-page"
-                                    style="padding: 4px 8px; border-radius: 6px; border: 1px solid #334155; font-weight: 600; background: #0F172A; color: #F8FAFC;">
+                                <select id="sla-return-per-page" class="inc-per-page">
                                     <option value="10" selected>10</option>
                                     <option value="25">25</option>
                                     <option value="50">50</option>
@@ -1446,6 +1444,12 @@
             const targetSection = document.getElementById('section-sla-' + tabName);
             if (targetSection) targetSection.classList.remove('hidden');
 
+            // Filter "Status Balikan" hanya relevan di tab Berangkat (sembunyikan di tab Balikan)
+            const retStatusGroup = document.getElementById('filter-group-return-status');
+            if (retStatusGroup) {
+                retStatusGroup.style.display = (tabName === 'return') ? 'none' : '';
+            }
+
             renderVendorTabs();
             renderFilteredSLATables();
         }
@@ -1896,7 +1900,7 @@
             }
 
             var infoActionBtn = isDoneOut
-                ? '<button type="button" class="btn-sla-action btn-sla-info" onclick="window.openSLAInfoModal(\'' + safeOutKodeJs + '\', false)" title="Lihat Detail Data &amp; Foto Bukti Sampai">&#8505;&#65039; Info</button>'
+                ? '<button type="button" class="btn-sla-action btn-sla-info" onclick="window.openSLAInfoModal(\'' + safeOutKodeJs + '\', false)" title="Lihat Detail Data &amp; Foto Bukti Sampai"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg><span>Info</span></button>'
                 : '';
 
             var safeOutKodeAttr = String(i.kodeTugas || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -2054,7 +2058,7 @@
             }
 
             var infoReturnActionBtn = hasSampai
-                ? '<button type="button" class="btn-sla-action btn-sla-info" onclick="window.openSLAInfoModal(\'' + safeRetKodeJs + '\', true)" title="Lihat Detail Data &amp; Foto Bukti Sampai">&#8505;&#65039; Info</button>'
+                ? '<button type="button" class="btn-sla-action btn-sla-info" onclick="window.openSLAInfoModal(\'' + safeRetKodeJs + '\', true)" title="Lihat Detail Data &amp; Foto Bukti Sampai"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg><span>Info</span></button>'
                 : '';
 
             var safeRetKodeAttr = String(kodeBalikan).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -2062,7 +2066,7 @@
 
             return '<td class="td-check-col"><input type="checkbox" class="bulk-row-checkbox" data-bulk-table="return" data-kode="' + safeRetKodeAttr + '"' + (isRetChecked ? ' checked' : '') + ' aria-label="Pilih ' + safeRetKodeAttr + '"></td>' +
                 '<td style="text-align:center; font-weight:700; color:#64748B;">' + (rowNum || 1) + '</td>' +
-                '<td><span class="kode-tugas-mono" style="color:#2563EB;">' + kodeBalikan + '</span></td>' +
+                '<td><span class="kode-tugas-mono">' + kodeBalikan + '</span></td>' +
                 '<td><span style="font-family:monospace; font-weight:600; color:#94A3B8;">' + kodeAsal + '</span></td>' +
                 '<td style="text-align:center; min-width:115px;">' +
                 '<div style="font-weight:700;font-size:12px;color:#2563EB;">' + (fmt.formattedTLC || '-') + '</div>' +
@@ -2086,7 +2090,6 @@
                 ((!window.jntGetRolePermissions || window.jntGetRolePermissions().canWriteSLA)
                     ? '<button class="btn-sla-action btn-edit" onclick="openUpdateReturnModal(\'' + safeRetKodeJs + '\')" title="Update Kedatangan / Selesaikan Perjalanan">&#9999;&#65039;</button>'
                     : '') +
-                '<a href="monitoring.html?tab=return" class="btn-sla-action btn-sla-return-mon" title="Pantau di Monitoring 4 Jam">&#9201;&#65039;</a>' +
                 ((!window.jntGetRolePermissions || window.jntGetRolePermissions().canDeleteOperational)
                     ? '<button class="btn-sla-action btn-delete" onclick="openDeleteReturnModal(\'' + safeRetKodeJs + '\')" title="Hapus">&#128465;&#65039;</button>'
                     : '') +
@@ -2185,49 +2188,67 @@
         // ── FREEZE TABLE HEADER & THEAD ON PAGE SCROLL (RELEASE AT TABLE BOTTOM) ──
         (function initSLATableStickyFreeze() {
             var mainEl = document.querySelector('.main-incoming-body');
-            function updateFreeze() {
-                var sections = ['section-sla-outbound', 'section-sla-return'];
-                for (var sIdx = 0; sIdx < sections.length; sIdx++) {
-                    var cardEl = document.getElementById(sections[sIdx]);
-                    if (!cardEl) continue;
-                    var headerBarEl = cardEl.querySelector('.sla-card-header-bar');
-                    var theadEl = cardEl.querySelector('thead');
-                    var tbodyEl = cardEl.querySelector('tbody');
-                    if (!headerBarEl || !theadEl || !tbodyEl) continue;
-
-                    if (cardEl.classList.contains('hidden')) {
-                        headerBarEl.style.transform = '';
-                        headerBarEl.classList.remove('is-frozen-header');
-                        theadEl.style.transform = '';
-                        theadEl.classList.remove('is-frozen-thead');
-                        tbodyEl.style.clipPath = '';
-                        continue;
-                    }
-
+            var sectionIds = ['section-sla-outbound', 'section-sla-return'];
+            var _slaFreezeRaf = 0;
+            var _lastOffsets = { 'section-sla-outbound': -1, 'section-sla-return': -1 };
+                function runFreezeNow() {
+                    _slaFreezeRaf = 0;
                     var mainTop = mainEl ? Math.max(0, mainEl.getBoundingClientRect().top) : 0;
-                    var cardRect = cardEl.getBoundingClientRect();
-                    var rawScrollPast = mainTop - cardRect.top;
-                    var tbodyHeight = tbodyEl.offsetHeight || 0;
-                    var minBottomRowsHeight = Math.min(tbodyHeight, 175);
-                    var maxOffset = Math.max(0, tbodyHeight - minBottomRowsHeight);
+                    for (var i = 0; i < sectionIds.length; i++) {
+                        var secId = sectionIds[i];
+                        var cardEl = document.getElementById(secId);
+                        if (!cardEl) continue;
+                        var headerBarEl = cardEl.querySelector('.sla-card-header-bar');
+                        var theadEl = cardEl.querySelector('thead');
+                        var tbodyEl = cardEl.querySelector('tbody');
+                        if (!headerBarEl || !theadEl || !tbodyEl) continue;
 
-                    if (rawScrollPast > 0 && maxOffset > 0) {
-                        var offsetY = Math.min(Math.round(rawScrollPast), maxOffset);
-                        headerBarEl.style.transform = 'translate3d(0, ' + offsetY + 'px, 0)';
-                        headerBarEl.classList.add('is-frozen-header');
-                        theadEl.style.transform = 'translate3d(0, ' + offsetY + 'px, 0)';
-                        theadEl.classList.add('is-frozen-thead');
-                        tbodyEl.style.clipPath = 'inset(' + offsetY + 'px 0px 0px 0px)';
-                    } else {
-                        headerBarEl.style.transform = '';
-                        headerBarEl.classList.remove('is-frozen-header');
-                        theadEl.style.transform = '';
-                        theadEl.classList.remove('is-frozen-thead');
-                        tbodyEl.style.clipPath = '';
+                        if (cardEl.classList.contains('hidden')) {
+                            if (_lastOffsets[secId] !== 0) {
+                                _lastOffsets[secId] = 0;
+                                headerBarEl.style.transform = '';
+                                headerBarEl.classList.remove('is-frozen-header');
+                                theadEl.style.transform = '';
+                                theadEl.classList.remove('is-frozen-thead');
+                            }
+                            continue;
+                        }
+
+                        var cardRect = cardEl.getBoundingClientRect();
+                        var rawScrollPast = mainTop - cardRect.top;
+                        var tbodyHeight = tbodyEl.offsetHeight || 0;
+                        var minBottomRowsHeight = Math.min(tbodyHeight, 175);
+                        var maxOffset = Math.max(0, tbodyHeight - minBottomRowsHeight);
+                        var nextOffset = (rawScrollPast > 0 && maxOffset > 0) ? Math.min(Math.round(rawScrollPast), maxOffset) : 0;
+
+                        if (nextOffset === _lastOffsets[secId]) continue;
+                        _lastOffsets[secId] = nextOffset;
+
+                        if (nextOffset > 0) {
+                            var tf = 'translate3d(0, ' + nextOffset + 'px, 0)';
+                            headerBarEl.style.transform = tf;
+                            headerBarEl.classList.add('is-frozen-header');
+                            theadEl.style.transform = tf;
+                            theadEl.classList.add('is-frozen-thead');
+                        } else {
+                            headerBarEl.style.transform = '';
+                            headerBarEl.classList.remove('is-frozen-header');
+                            theadEl.style.transform = '';
+                            theadEl.classList.remove('is-frozen-thead');
+                        }
                     }
                 }
-            }
-            window.updateSLATableStickyFreeze = updateFreeze;
+                function updateFreeze() {
+                    if (_slaFreezeRaf) return;
+                    _slaFreezeRaf = (typeof requestAnimationFrame === 'function')
+                        ? requestAnimationFrame(runFreezeNow)
+                        : (runFreezeNow(), 0);
+                }
+                window.updateSLATableStickyFreeze = function () {
+                    _lastOffsets['section-sla-outbound'] = -1;
+                    _lastOffsets['section-sla-return'] = -1;
+                    updateFreeze();
+                };
             if (mainEl) mainEl.addEventListener('scroll', updateFreeze, { passive: true });
             window.addEventListener('scroll', updateFreeze, { passive: true });
             window.addEventListener('resize', updateFreeze, { passive: true });
@@ -2281,19 +2302,34 @@
                 }
             }
 
+            // Hitung jumlah per vendor dalam 1 pass O(N) (14x lebih cepat dari O(14 * N) saat ribuan data!)
+            var vendorCountMap = Object.create(null);
+            var outVendorLookup = null;
+            if (!isOut && window._rawSLAOutbound) {
+                outVendorLookup = new Map();
+                for (var oi = 0; oi < window._rawSLAOutbound.length; oi++) {
+                    var oo = window._rawSLAOutbound[oi];
+                    if (oo && oo.kodeTugas && oo.vendor) outVendorLookup.set(oo.kodeTugas, oo.vendor);
+                }
+            }
+            for (var ri = 0; ri < rawList.length; ri++) {
+                var item = rawList[ri];
+                if (!item) continue;
+                var vName = item.vendor;
+                if (!vName && outVendorLookup && item.kodeTugasAsal) {
+                    vName = outVendorLookup.get(item.kodeTugasAsal) || '';
+                }
+                if (!vName) continue;
+                var shortKey = formatVendorShort(vName).toUpperCase();
+                if (shortKey === 'KENCANA') shortKey = 'KLS';
+                vendorCountMap[shortKey] = (vendorCountMap[shortKey] || 0) + 1;
+            }
+
             var html = visibleVendors.map(function (v) {
                 var isActive = (cur === v.key) ? ' active' : '';
                 var isAll = (v.key === 'ALL') ? ' all-tab' : '';
-                var count = (v.key === 'ALL')
-                    ? rawList.length
-                    : rawList.filter(function (i) {
-                        var vName = i.vendor;
-                        if (!vName && !isOut && window._rawSLAOutbound) {
-                            var matched = window._rawSLAOutbound.find(function (o) { return o.kodeTugas === i.kodeTugasAsal; });
-                            if (matched) vName = matched.vendor;
-                        }
-                        return isVendorMatch(vName, v.key);
-                    }).length;
+                var kUp = String(v.key || '').toUpperCase();
+                var count = (v.key === 'ALL') ? rawList.length : (vendorCountMap[kUp] || 0);
                 var badgeHtml = '<span class="excel-tab-badge">' + count + '</span>';
                 return '<button type="button" class="excel-tab-item' + isAll + isActive + '" onclick="selectVendorTab(\'' + v.key + '\')">' +
                     '<span>' + v.name + '</span>' + badgeHtml +
@@ -2737,6 +2773,10 @@
                     });
                 }
 
+                // Simpan hasil filter + sort terakhir agar Export Excel 100% sesuai Sheet Vendor & filter aktif user
+                window._lastFilteredSLAOutbound = filteredOut;
+                window._lastFilteredSLAReturn = filteredRet;
+
                 // ── Pagination Calculation ──
                 if (!keepPage) {
                     window._currentPageOutbound = 1;
@@ -2917,6 +2957,8 @@
             var btnUpdate = document.getElementById('btn-update-sla-outbound');
             var btnInputRet = document.getElementById('btn-input-balikan');
             var btnUpdateRet = document.getElementById('btn-update-sla-return');
+            var btnExportOut = document.getElementById('btn-export-sla-outbound');
+            var btnExportRet = document.getElementById('btn-export-sla-return');
 
             if (cur === 'ALL') {
                 if (btnInput) {
@@ -2931,7 +2973,15 @@
                 }
                 if (btnUpdateRet) {
                     btnUpdateRet.style.display = 'inline-flex';
-                    btnUpdateRet.innerHTML = '<span>🏁</span> Selesaikan Balikan';
+                    btnUpdateRet.innerHTML = '&#9999;&#65039; Update SLA';
+                }
+                if (btnExportOut) {
+                    btnExportOut.innerHTML = '&#128229; Export Excel Resmi';
+                    btnExportOut.title = 'Download Laporan Excel (.xlsx) Semua Vendor sesuai filter aktif';
+                }
+                if (btnExportRet) {
+                    btnExportRet.innerHTML = '&#128229; Export Excel Resmi';
+                    btnExportRet.title = 'Download Laporan Excel Balikan (.xlsx) Semua Vendor sesuai filter aktif';
                 }
             } else {
                 if (btnInput) {
@@ -2944,11 +2994,19 @@
                 }
                 if (btnInputRet) {
                     btnInputRet.style.display = 'inline-flex';
-                    btnInputRet.innerHTML = '<span>🔄</span> Input Balikan (' + cur + ')';
+                    btnInputRet.innerHTML = '&#128666; Input Balikan (' + cur + ')';
                 }
                 if (btnUpdateRet) {
                     btnUpdateRet.style.display = 'inline-flex';
-                    btnUpdateRet.innerHTML = '<span>🏁</span> Selesaikan Balikan (' + cur + ')';
+                    btnUpdateRet.innerHTML = '&#9999;&#65039; Update SLA (' + cur + ')';
+                }
+                if (btnExportOut) {
+                    btnExportOut.innerHTML = '&#128229; Export Excel (' + cur + ')';
+                    btnExportOut.title = 'Download Laporan Excel (.xlsx) khusus Vendor ' + cur;
+                }
+                if (btnExportRet) {
+                    btnExportRet.innerHTML = '&#128229; Export Excel (' + cur + ')';
+                    btnExportRet.title = 'Download Laporan Excel Balikan (.xlsx) khusus Vendor ' + cur;
                 }
             }
 
@@ -4924,35 +4982,165 @@
             initSLAPage();
         }
 
-        // ── EXPORT EXCEL RESMI J&T EXPRESS (OUTBOUND & BALIKAN) ──────────────
+        // Helper: Pastikan library ExcelJS sudah dimuat (mendukung lazy-load otomatis jika defer belum selesai)
+        function ensureExcelJSLoaded() {
+            if (typeof window.ExcelJS !== 'undefined') return Promise.resolve(window.ExcelJS);
+            return new Promise((resolve, reject) => {
+                const existing = document.querySelector('script[src*="exceljs"]');
+                if (existing && window.ExcelJS) return resolve(window.ExcelJS);
+                const s = document.createElement('script');
+                s.src = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+                s.onload = () => window.ExcelJS ? resolve(window.ExcelJS) : reject(new Error('ExcelJS gagal diinisialisasi.'));
+                s.onerror = () => reject(new Error('Gagal memuat library ExcelJS. Periksa koneksi internet Anda.'));
+                document.head.appendChild(s);
+            });
+        }
+
+        // ── EXPORT EXCEL RESMI J&T EXPRESS (.XLSX NATIVE TABLE — SESUAI SHEET VENDOR AKTIF) ──────────────
         window.exportOfficialSLAExcel = async function () {
+            const isReturnTab = window._currentSlaTab === 'return';
+            const exportBtn = document.getElementById(isReturnTab ? 'btn-export-sla-return' : 'btn-export-sla-outbound');
+            const origBtnHtml = exportBtn ? exportBtn.innerHTML : '';
+
             try {
-                const isReturnTab = window._currentSlaTab === 'return';
-                const colName = isReturnTab ? 'sla_return' : 'sla_outbound';
-                const list = (await JNTFirebaseService.getLocalStore(colName)) || [];
-                if (list.length === 0) {
-                    alert(isReturnTab ? '⚠️ Tidak ada data SLA Balikan untuk di-export.' : '⚠️ Tidak ada data SLA Outbound untuk di-export.');
+                // 1. Tentukan Sheet Vendor aktif (hanya export vendor yang sedang dipilih user!)
+                const vScopeActive = (typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService.getActiveVendorScope === 'function')
+                    ? JNTFirebaseService.getActiveVendorScope()
+                    : null;
+                const activeVendorKey = (vScopeActive && vScopeActive.shortCode)
+                    ? vScopeActive.shortCode
+                    : (window._currentVendorFilter || 'ALL');
+                const vObj = (typeof OFFICIAL_VENDORS !== 'undefined' && OFFICIAL_VENDORS.find(v => v.key === activeVendorKey))
+                    || { key: activeVendorKey, name: activeVendorKey === 'ALL' ? 'SEMUA VENDOR' : activeVendorKey };
+                const vendorTitleLabel = activeVendorKey === 'ALL'
+                    ? 'SEMUA VENDOR'
+                    : (vObj.name && vObj.name !== activeVendorKey ? `${activeVendorKey} — ${vObj.name}` : activeVendorKey);
+
+                // 2. Ambil daftar data yang SUDAH tersaring sesuai Sheet Vendor + Filter + Sort aktif di tabel
+                let list = isReturnTab
+                    ? (Array.isArray(window._lastFilteredSLAReturn) ? window._lastFilteredSLAReturn : null)
+                    : (Array.isArray(window._lastFilteredSLAOutbound) ? window._lastFilteredSLAOutbound : null);
+
+                if (!list) {
+                    const colName = isReturnTab ? 'sla_return' : 'sla_outbound';
+                    const rawFallback = isReturnTab
+                        ? (window._rawSLAReturn || (await JNTFirebaseService.getLocalStore(colName)) || [])
+                        : (window._rawSLAOutbound || (await JNTFirebaseService.getLocalStore(colName)) || []);
+                    if (activeVendorKey === 'ALL') {
+                        list = rawFallback;
+                    } else {
+                        const outRawRef = window._rawSLAOutbound || [];
+                        list = rawFallback.filter(item => {
+                            if (item && item.vendor && isVendorMatch(item.vendor, activeVendorKey)) return true;
+                            if (isReturnTab && item && item.kodeTugasAsal) {
+                                const orig = outRawRef.find(o => o.kodeTugas === item.kodeTugasAsal);
+                                return orig ? isVendorMatch(orig.vendor, activeVendorKey) : false;
+                            }
+                            return false;
+                        });
+                    }
+                }
+
+                // Pengaman ganda: jika sheet vendor spesifik aktif, pastikan 100% baris milik vendor tsb
+                if (activeVendorKey !== 'ALL') {
+                    const outRawRef = window._rawSLAOutbound || [];
+                    list = list.filter(item => {
+                        if (item && item.vendor && isVendorMatch(item.vendor, activeVendorKey)) return true;
+                        if (isReturnTab && item && item.kodeTugasAsal) {
+                            const orig = outRawRef.find(o => o.kodeTugas === item.kodeTugasAsal);
+                            return orig ? isVendorMatch(orig.vendor, activeVendorKey) : false;
+                        }
+                        return false;
+                    });
+                }
+
+                if (!list || list.length === 0) {
+                    alert(activeVendorKey === 'ALL'
+                        ? (isReturnTab ? '⚠️ Tidak ada data SLA Balikan untuk di-export.' : '⚠️ Tidak ada data SLA Berangkat untuk di-export.')
+                        : `⚠️ Tidak ada data SLA ${isReturnTab ? 'Balikan' : 'Berangkat'} pada sheet vendor ${activeVendorKey} untuk di-export.`);
                     return;
                 }
 
-                const headers = isReturnTab
+                if (exportBtn) {
+                    exportBtn.disabled = true;
+                    exportBtn.innerHTML = '⏳ Menyiapkan Excel...';
+                }
+
+                const ExcelJS = await ensureExcelJSLoaded();
+
+                // 3. Hitung metrik & siapkan baris terstruktur yang rapi
+                const fmtDateDisplay = (val) => {
+                    if (!val || val === '-') return '-';
+                    if (typeof window.jntFormatDateTime === 'function') {
+                        const out = window.jntFormatDateTime(val);
+                        if (out && out !== '-') return out;
+                    }
+                    if (val instanceof Date && !isNaN(val.getTime())) {
+                        const p = n => String(n).padStart(2, '0');
+                        return `${p(val.getMonth() + 1)}-${p(val.getDate())}-${val.getFullYear()} ${p(val.getHours())}:${p(val.getMinutes())}`;
+                    }
+                    return String(val);
+                };
+
+                const fmtHoursLabel = (h) => {
+                    const num = Number(h);
+                    if (isNaN(num) || num <= 0) return '-';
+                    const totalMin = Math.round(num * 60);
+                    const hh = Math.floor(totalMin / 60);
+                    const mm = totalMin % 60;
+                    return `${hh}:${String(mm).padStart(2, '0')}`;
+                };
+
+                const columnsDef = isReturnTab
                     ? [
-                        "TLC / Nama Rute", "KODE BALIKAN", "KODE ASAL", "TRIP", "INPUT BY", "Plat Nomor", "Vendor",
-                        "BERANGKAT GATEWAY", "SAMPAI JKT999", "JUMLAH AWB", "TARGET SLA BALIKAN (H)",
-                        "Telat SLA", "STATUS", "LAYANAN", "ALASAN", "DRIVER 1", "DRIVER 2", "WILAYAH"
+                        { header: 'NO', width: 6, align: 'center' },
+                        { header: 'KODE BALIKAN', width: 22, align: 'left' },
+                        { header: 'KODE ASAL', width: 20, align: 'left' },
+                        { header: 'TLC', width: 13, align: 'center' },
+                        { header: 'RUTE', width: 20, align: 'left' },
+                        { header: 'PLAT NOMOR', width: 14, align: 'center' },
+                        { header: 'VENDOR', width: 15, align: 'center' },
+                        { header: 'DRIVER 1', width: 20, align: 'left' },
+                        { header: 'NO HP DRIVER 1', width: 17, align: 'center' },
+                        { header: 'DRIVER 2', width: 18, align: 'left' },
+                        { header: 'BERANGKAT GATEWAY', width: 20, align: 'center' },
+                        { header: 'TARGET SLA (JAM)', width: 16, align: 'center' },
+                        { header: 'TARGET SAMPAI JKT999', width: 21, align: 'center' },
+                        { header: 'SAMPAI JKT999 (AKTUAL)', width: 22, align: 'center' },
+                        { header: 'JUMLAH AWB', width: 13, align: 'right', numFmt: '#,##0' },
+                        { header: 'TELAT SLA', width: 13, align: 'center' },
+                        { header: 'STATUS SLA', width: 15, align: 'center', isStatus: true },
+                        { header: 'ALASAN / KENDALA', width: 26, align: 'left' },
+                        { header: 'INPUT BY', width: 15, align: 'center' }
                     ]
                     : [
-                        "TLC / Nama Rute", "KODE TUGAS", "TRIP", "INPUT BY", "Plat Nomor",
-                        "JAM BERANGKAT", "JAM AKTUAL SAMPAI", "JUMLAH AWB", "TARGET SLA (H)",
-                        "Sisa Waktu SLA", "Telat SLA", "KETERANGAN", "Estimasi/Status",
-                        "Jenis Mobil", "GPS", "TOTAL SLA (H)", "TARGET SLA SAMPAI",
-                        "LAYANAN", "ALASAN", "DRIVER 1", "DRIVER 2", "SLA ROUNDTRIP",
-                        "TOTAL SLA PP", "KET PP", "TOTAL LATE PP", "WILAYAH"
+                        { header: 'NO', width: 6, align: 'center' },
+                        { header: 'KODE TUGAS', width: 20, align: 'left' },
+                        { header: 'TLC', width: 13, align: 'center' },
+                        { header: 'RUTE', width: 20, align: 'left' },
+                        { header: 'PLAT NOMOR', width: 14, align: 'center' },
+                        { header: 'VENDOR', width: 15, align: 'center' },
+                        { header: 'DRIVER 1', width: 20, align: 'left' },
+                        { header: 'NO HP DRIVER 1', width: 17, align: 'center' },
+                        { header: 'DRIVER 2', width: 18, align: 'left' },
+                        { header: 'JAM BERANGKAT', width: 20, align: 'center' },
+                        { header: 'TARGET SLA (JAM)', width: 16, align: 'center' },
+                        { header: 'TARGET SLA SAMPAI', width: 20, align: 'center' },
+                        { header: 'JAM AKTUAL SAMPAI', width: 20, align: 'center' },
+                        { header: 'JUMLAH AWB', width: 13, align: 'right', numFmt: '#,##0' },
+                        { header: 'TELAT SLA', width: 13, align: 'center' },
+                        { header: 'STATUS SLA', width: 15, align: 'center', isStatus: true },
+                        { header: 'STATUS BALIKAN', width: 16, align: 'center' },
+                        { header: 'ALASAN / KENDALA', width: 26, align: 'left' },
+                        { header: 'INPUT BY', width: 15, align: 'center' }
                     ];
 
-                const csvRows = [headers.join(',')];
+                let countOnTime = 0;
+                let countLate = 0;
+                let countInTransit = 0;
+                const tableRows = [];
 
-                list.forEach(rawItem => {
+                list.forEach((rawItem, idx) => {
                     const i = isReturnTab ? Object.assign({}, enrichReturnItemWithOrigin(rawItem), rawItem) : rawItem;
                     const targetHours = isReturnTab
                         ? ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveReturnSLAHours)
@@ -4961,87 +5149,286 @@
                         : ((typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveTargetSLAHours)
                             ? JNTFirebaseService.resolveEffectiveTargetSLAHours(i)
                             : (i.targetSLAHours || 16));
-                    const depVal = isReturnTab ? (i.jamBerangkatGateway || i.jamBerangkat || '-') : (i.jamBerangkat || '-');
-                    const arrVal = isReturnTab ? (i.jamSampaiJKT999 || i.jamSampaiAktual || '-') : (i.jamSampaiAktual || '-');
+
+                    const depVal = isReturnTab ? (i.jamBerangkatGateway || i.jamBerangkat || '') : (i.jamBerangkat || '');
+                    const arrVal = isReturnTab ? (i.jamSampaiJKT999 || i.jamSampaiAktual || '') : (i.jamSampaiAktual || '');
                     const cleanArrVal = (arrVal && !/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(String(arrVal).trim())) ? String(arrVal).trim() : '';
+
+                    let targetDt = null;
                     let lateMin = Number(isReturnTab ? i.totalTelatMinutes : i.lateMinutes) || 0;
                     try {
                         if (window.SLACountdownEngine && depVal && depVal !== '-') {
-                            const targetDt = window.SLACountdownEngine.calculateTargetTimestamp(depVal, targetHours);
+                            targetDt = window.SLACountdownEngine.calculateTargetTimestamp(depVal, targetHours);
                             const arrDt = cleanArrVal ? window.SLACountdownEngine.parseTimestamp(cleanArrVal) : null;
                             if (targetDt && arrDt) lateMin = Math.max(0, Math.round((arrDt.getTime() - targetDt.getTime()) / 60000));
                             else if (targetDt && !cleanArrVal) lateMin = Math.max(0, Math.round((Date.now() - targetDt.getTime()) / 60000));
                         }
                     } catch (_) { }
-                    const lateStr = lateMin > 0 ? Math.floor(lateMin / 60) + 'h ' + (lateMin % 60) + 'm' : '00:00';
-                    const d1 = (i.driver1 || '-') + (i.driverPhone ? ' (' + i.driverPhone + ')' : '');
-                    const d2 = (i.driver2 || '-') + (i.driver2Phone ? ' (' + i.driver2Phone + ')' : '');
+
+                    const lateStr = lateMin > 0 ? `${Math.floor(lateMin / 60)}j ${lateMin % 60}m` : '00:00';
+                    const statusText = cleanArrVal
+                        ? (lateMin > 0 ? 'LATE' : 'ON TIME')
+                        : (lateMin > 0 ? 'OVERDUE' : 'ON PROGRESS');
+
+                    if (cleanArrVal) {
+                        if (lateMin > 0) countLate++;
+                        else countOnTime++;
+                    } else {
+                        countInTransit++;
+                    }
 
                     const fmt = formatRuteAndTLC(i);
-                    const row = isReturnTab
-                        ? [
-                            `"${fmt.formattedTLC || i.tlc || 'HEAD OFFICE'}"`,
-                            `"${i.kodeTugasBalikan || i.kodeBalikan || i.kodeTugas || '-'}"`,
-                            `"${i.kodeTugasAsal || i.kodeAsal || '-'}"`,
-                            `"${fmt.ruteName || i.trip || '-'}"`,
-                            `"${i.inputBy || 'Operator'}"`,
-                            `"${i.platNomor || '-'}"`,
-                            `"${formatVendorShort(i.vendor)}"`,
-                            `"${depVal}"`,
-                            `"${cleanArrVal || '-'}"`,
-                            `"${i.totalAwb || 0}"`,
-                            `"${targetHours}"`,
-                            `"${lateStr}"`,
-                            `"${cleanArrVal ? (lateMin > 0 ? 'LATE' : 'ON TIME') : (lateMin > 0 ? 'OVERDUE' : 'ON PROGRESS')}"`,
-                            `"${i.layanan || i.jenisMobil || 'FUSO'}"`,
-                            `"${i.alasan || '-'}"`,
-                            `"${d1}"`,
-                            `"${d2}"`,
-                            `"${i.wilayah || 'JAWA'}"`
-                        ]
-                        : [
-                            `"${fmt.formattedTLC || i.tlc || 'HEAD OFFICE'}"`,
-                            `"${i.kodeTugas || '-'}"`,
-                            `"${fmt.ruteName || i.trip || '-'}"`,
-                            `"${i.inputBy || 'Operator'}"`,
-                            `"${i.platNomor || '-'}"`,
-                            `"${depVal}"`,
-                            `"${cleanArrVal || '-'}"`,
-                            `"${i.totalAwb || 0}"`,
-                            `"${targetHours}"`,
-                            `"00:00:00"`,
-                            `"${lateStr}"`,
-                            `"${cleanArrVal ? (lateMin > 0 ? 'LATE' : 'ON TIME') : (i.statusSla || 'ON PROGRESS')}"`,
-                            `"${cleanArrVal ? 'SELESAI' : 'SEDANG DIPROSES'}"`,
-                            `"${i.layanan || i.jenisMobil || 'FUSO'}"`,
-                            `"ONLINE"`,
-                            `"${targetHours}"`,
-                            `"${cleanArrVal || '-'}"`,
-                            `"${i.tripType || 'B2'}"`,
-                            `"${i.alasan || '-'}"`,
-                            `"${d1}"`,
-                            `"${d2}"`,
-                            `"${(window._slaReturnByAsalMap && window._slaReturnByAsalMap.has(String(i.kodeTugas || '').trim().toUpperCase())) ? 'ADA BALIKAN' : ((i.noReturn || String(i.returnStatus || '').toUpperCase() === 'KOSONGAN') ? 'KOSONGAN' : 'BELUM BALIKAN')}"`,
-                            `"${(typeof JNTFirebaseService !== 'undefined' && JNTFirebaseService.resolveEffectiveRoundtripSLAHours) ? JNTFirebaseService.resolveEffectiveRoundtripSLAHours(i) : (i.targetSLAPP || (targetHours * 2))}"`,
-                            `"${lateMin > 0 ? 'LATE PP' : 'ON TIME PP'}"`,
-                            `"${lateStr}"`,
-                            `"${i.wilayah || 'JAWA'}"`
-                        ];
-                    csvRows.push(row.join(','));
+                    const vendorShort = formatVendorShort(i.vendor) || (activeVendorKey !== 'ALL' ? activeVendorKey : '-');
+                    const awbNum = Number(String(i.totalAwb || 0).replace(/[^\d]/g, '')) || 0;
+                    const driver1Name = String(i.driver1 || '-').trim() || '-';
+                    const driver1Phone = String(i.driverPhone || '-').trim() || '-';
+                    const driver2Full = i.driver2
+                        ? (String(i.driver2).trim() + (i.driver2Phone ? ` (${String(i.driver2Phone).trim()})` : ''))
+                        : '-';
+                    const targetSampaiStr = targetDt ? fmtDateDisplay(targetDt) : '-';
+                    const depDisplay = fmtDateDisplay(depVal);
+                    const arrDisplay = cleanArrVal ? fmtDateDisplay(cleanArrVal) : 'Belum Sampai';
+                    const alasanClean = String(i.alasan || '-').trim() || '-';
+                    const inputByClean = String(i.inputBy || 'Operator').trim() || 'Operator';
+
+                    if (isReturnTab) {
+                        tableRows.push([
+                            idx + 1,
+                            String(i.kodeTugasBalikan || i.kodeBalikan || i.kodeTugas || '-'),
+                            String(i.kodeTugasAsal || i.kodeAsal || '-'),
+                            String(fmt.formattedTLC || i.tlc || '-'),
+                            String(fmt.ruteName || i.trip || '-'),
+                            String(i.platNomor || '-'),
+                            String(vendorShort),
+                            driver1Name,
+                            driver1Phone,
+                            driver2Full,
+                            depDisplay,
+                            fmtHoursLabel(targetHours),
+                            targetSampaiStr,
+                            arrDisplay,
+                            awbNum,
+                            lateStr,
+                            statusText,
+                            alasanClean,
+                            inputByClean
+                        ]);
+                    } else {
+                        const retStatusText = (window._slaReturnByAsalMap && window._slaReturnByAsalMap.has(String(i.kodeTugas || '').trim().toUpperCase()))
+                            ? 'ADA BALIKAN'
+                            : ((i.noReturn || String(i.returnStatus || '').toUpperCase() === 'KOSONGAN') ? 'KOSONGAN' : 'BELUM BALIKAN');
+                        tableRows.push([
+                            idx + 1,
+                            String(i.kodeTugas || '-'),
+                            String(fmt.formattedTLC || i.tlc || '-'),
+                            String(fmt.ruteName || i.trip || '-'),
+                            String(i.platNomor || '-'),
+                            String(vendorShort),
+                            driver1Name,
+                            driver1Phone,
+                            driver2Full,
+                            depDisplay,
+                            fmtHoursLabel(targetHours),
+                            targetSampaiStr,
+                            arrDisplay,
+                            awbNum,
+                            lateStr,
+                            statusText,
+                            retStatusText,
+                            alasanClean,
+                            inputByClean
+                        ]);
+                    }
                 });
 
-                const csvString = csvRows.join('\n');
-                const blob = new Blob(['\uFEFF' + csvString], { type: 'text/csv;charset=utf-8;' });
+                // 4. Bangun Workbook Excel (.xlsx) dengan Native Table, Banner Judul, Border, Alignment & Auto-Width
+                const wb = new ExcelJS.Workbook();
+                wb.creator = 'J&T Express Transportation Monitoring System';
+                wb.created = new Date();
+
+                const rawSheetName = isReturnTab
+                    ? (activeVendorKey === 'ALL' ? 'SLA Balikan Semua' : `Balikan ${activeVendorKey}`)
+                    : (activeVendorKey === 'ALL' ? 'SLA Semua Vendor' : `SLA ${activeVendorKey}`);
+                const safeSheetName = rawSheetName.replace(/[:\\/?*\[\]]/g, '').trim().slice(0, 31) || 'Laporan_SLA';
+                const ws = wb.addWorksheet(safeSheetName, {
+                    views: [{ state: 'frozen', ySplit: 4, showGridLines: true }],
+                    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+                });
+
+                const colCount = columnsDef.length;
+                const toColLetter = (n) => {
+                    let s = '';
+                    while (n > 0) {
+                        const rem = (n - 1) % 26;
+                        s = String.fromCharCode(65 + rem) + s;
+                        n = Math.floor((n - 1) / 26);
+                    }
+                    return s;
+                };
+                const lastColLetter = toColLetter(colCount);
+
+                // Row 1: Banner Judul Utama J&T Express + Nama Vendor
+                ws.mergeCells(`A1:${lastColLetter}1`);
+                const titleCell = ws.getCell('A1');
+                titleCell.value = `J&T EXPRESS — LAPORAN SLA ${isReturnTab ? 'BALIKAN' : 'BERANGKAT'} VENDOR: ${vendorTitleLabel}`;
+                titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+                titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC8102E' } };
+                titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+                ws.getRow(1).height = 30;
+
+                // Row 2: Ringkasan KPI & Filter Aktif
+                const totalFinished = countOnTime + countLate;
+                const slaPct = totalFinished > 0 ? ((countOnTime / totalFinished) * 100).toFixed(1) + '%' : '-';
+                const activeFilterDate = document.getElementById('filter-sla-date')?.value || '';
+                const activeFilterRute = document.getElementById('filter-sla-rute')?.value || '';
+                const filterBits = [];
+                if (activeFilterDate) filterBits.push(`Tanggal: ${activeFilterDate}`);
+                if (activeFilterRute) filterBits.push(`Rute: ${activeFilterRute}`);
+                const filterDesc = filterBits.length > 0 ? filterBits.join(' • ') : 'Semua Periode';
+                const exportedAtStr = new Date().toLocaleString('id-ID', {
+                    timeZone: 'Asia/Jakarta',
+                    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+                }).replace(/\./g, ':') + ' WIB';
+
+                ws.mergeCells(`A2:${lastColLetter}2`);
+                const metaCell = ws.getCell('A2');
+                metaCell.value = `Vendor: ${vendorTitleLabel}   |   Filter: ${filterDesc}   |   Total: ${list.length} Trip   |   On Time: ${countOnTime} (${slaPct})   |   Late: ${countLate}   |   In Transit: ${countInTransit}   |   Diekspor: ${exportedAtStr}`;
+                metaCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E293B' } };
+                metaCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+                metaCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+                ws.getRow(2).height = 22;
+
+                // Row 3: Spasi pemisah bersih sebelum tabel
+                ws.getRow(3).height = 8;
+
+                // Row 4+: Native Microsoft Excel Table (dengan AutoFilter & Banded Rows asli Excel!)
+                const safeTableName = ('TabelSLA_' + (isReturnTab ? 'Balikan_' : 'Berangkat_') + (activeVendorKey || 'ALL')).replace(/[^A-Za-z0-9_]/g, '_');
+                ws.addTable({
+                    name: safeTableName,
+                    ref: 'A4',
+                    headerRow: true,
+                    totalsRow: false,
+                    style: {
+                        theme: 'TableStyleMedium2',
+                        showRowStripes: true,
+                        showColumnStripes: false
+                    },
+                    columns: columnsDef.map(c => ({ name: c.header, filterButton: true })),
+                    rows: tableRows
+                });
+
+                // Styling Header Tabel (Row 4)
+                const headerRow = ws.getRow(4);
+                headerRow.height = 28;
+                const thinBorder = {
+                    top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+                };
+                for (let c = 1; c <= colCount; c++) {
+                    const cell = headerRow.getCell(c);
+                    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+                    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+                    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+                    cell.border = {
+                        top: { style: 'thin', color: { argb: 'FF0F172A' } },
+                        left: { style: 'thin', color: { argb: 'FF334155' } },
+                        bottom: { style: 'medium', color: { argb: 'FF0F172A' } },
+                        right: { style: 'thin', color: { argb: 'FF334155' } }
+                    };
+                }
+
+                // Styling Setiap Baris Data (Border, Zebra, Alignment, Format Angka AWB, Warna Status SLA)
+                const maxLens = columnsDef.map(c => c.width);
+                const statusColIdx = columnsDef.findIndex(c => c.isStatus) + 1;
+                const kodeColIdx = 2;
+                const vendorColIdx = columnsDef.findIndex(c => c.header === 'VENDOR') + 1;
+
+                for (let r = 0; r < tableRows.length; r++) {
+                    const excelRow = ws.getRow(5 + r);
+                    excelRow.height = 21;
+                    const isEven = (r % 2 === 1);
+                    const rowVals = tableRows[r];
+
+                    for (let c = 1; c <= colCount; c++) {
+                        const colMeta = columnsDef[c - 1];
+                        const cell = excelRow.getCell(c);
+                        const valStr = rowVals[c - 1] !== null && rowVals[c - 1] !== undefined ? String(rowVals[c - 1]) : '';
+                        if (valStr.length + 3 > maxLens[c - 1]) {
+                            maxLens[c - 1] = Math.min(38, valStr.length + 3);
+                        }
+
+                        cell.font = {
+                            name: 'Calibri',
+                            size: 10,
+                            bold: (c === kodeColIdx || c === vendorColIdx),
+                            color: { argb: c === kodeColIdx ? 'FFB91C1C' : (c === vendorColIdx ? 'FF0369A1' : 'FF0F172A') }
+                        };
+                        cell.alignment = {
+                            vertical: 'middle',
+                            horizontal: colMeta.align || 'left',
+                            wrapText: (colMeta.header === 'ALASAN / KENDALA')
+                        };
+                        cell.border = thinBorder;
+                        if (colMeta.numFmt) cell.numFmt = colMeta.numFmt;
+
+                        if (isEven) {
+                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+                        }
+
+                        // Highlight Warna Status SLA agar langsung terbaca saat dibuka di Excel
+                        if (c === statusColIdx) {
+                            if (valStr === 'ON TIME') {
+                                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+                                cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF166534' } };
+                            } else if (valStr === 'LATE' || valStr === 'OVERDUE') {
+                                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                                cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+                            } else {
+                                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDBEAFE' } };
+                                cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1D4ED8' } };
+                            }
+                        }
+                    }
+                }
+
+                // Set lebar kolom presisi (auto-fit dengan batas aman)
+                for (let c = 1; c <= colCount; c++) {
+                    ws.getColumn(c).width = Math.max(columnsDef[c - 1].width, maxLens[c - 1]);
+                }
+
+                // 5. Unduh file .xlsx asli
+                const buffer = await wb.xlsx.writeBuffer();
+                const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
-                link.href = URL.createObjectURL(blob);
+                link.href = url;
                 const dateStr = new Date().toISOString().slice(0, 10);
-                const filePrefix = isReturnTab ? 'JNT_Express_SLA_Balikan_Report' : 'JNT_Express_SLA_Official_Report';
-                link.setAttribute('download', `${filePrefix}_${dateStr}.csv`);
+                const vendorSlug = activeVendorKey === 'ALL' ? 'SEMUA_VENDOR' : activeVendorKey.replace(/[^A-Za-z0-9_-]/g, '_');
+                const filePrefix = isReturnTab ? 'JNT_SLA_Balikan' : 'JNT_SLA_Berangkat';
+                link.setAttribute('download', `${filePrefix}_${vendorSlug}_${dateStr}.xlsx`);
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
+                setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) { } }, 4000);
+
+                if (typeof window.showToastNotification === 'function') {
+                    window.showToastNotification(
+                        '📥 EXPORT EXCEL BERHASIL',
+                        `${list.length} data SLA ${isReturnTab ? 'Balikan' : 'Berangkat'} (${activeVendorKey === 'ALL' ? 'Semua Vendor' : 'Vendor ' + activeVendorKey}) berhasil diunduh (.xlsx).`,
+                        'success',
+                        4500
+                    );
+                }
             } catch (err) {
-                alert('❌ Gagal meng-export laporan SLA: ' + err.message);
+                console.error('[EXPORT SLA EXCEL ERROR]', err);
+                alert('❌ Gagal meng-export laporan SLA: ' + (err && err.message ? err.message : err));
+            } finally {
+                if (exportBtn) {
+                    exportBtn.disabled = false;
+                    if (origBtnHtml) exportBtn.innerHTML = origBtnHtml;
+                }
             }
         };
 

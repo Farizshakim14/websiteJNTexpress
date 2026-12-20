@@ -2220,8 +2220,31 @@ body,
     color: #16A34A;
     font-size: 10.5px;
     font-weight: 800;
-    padding: 1px 8px;
+    padding: 2px 9px;
     border-radius: 10px;
+    white-space: nowrap;
+}
+
+.user-offline-chip {
+    background-color: #F1F5F9;
+    color: #64748B;
+    border: 1px solid #CBD5E1;
+    font-size: 10.5px;
+    font-weight: 800;
+    padding: 2px 9px;
+    border-radius: 10px;
+    white-space: nowrap;
+}
+
+.user-inactive-chip {
+    background-color: #FEE2E2;
+    color: #DC2626;
+    border: 1px solid #FECACA;
+    font-size: 10.5px;
+    font-weight: 800;
+    padding: 2px 9px;
+    border-radius: 10px;
+    white-space: nowrap;
 }
 
 .user-detail-uname {
@@ -4386,8 +4409,8 @@ body.light-body-theme {
     white-space: nowrap;
 }
 
+/* High-FPS Static Table Pills (removed infinite box-shadow/scale repaint animations that caused stutter with many rows) */
 .mon-pill-ontime .dot {
-    animation: dot-pulse-success 1.6s infinite ease-in-out;
     display: inline-block;
 }
 
@@ -4403,13 +4426,11 @@ body.light-body-theme {
     align-items: center;
     gap: 4px;
     white-space: nowrap;
-    animation: pulse-late-glow 1.8s infinite ease-in-out;
 }
 
 .mon-pill-late .dot,
 .sla-status-pill.late .dot,
 .sla-status-pill.red .dot {
-    animation: dot-blink-danger 0.9s infinite ease-in-out;
     display: inline-block;
 }
 
@@ -4427,7 +4448,6 @@ body.light-body-theme {
     align-items: center;
     gap: 3px;
     white-space: nowrap;
-    animation: pulse-arrival-glow 2.4s infinite ease-in-out;
 }
 
 .mon-pill-badge-late-completed {
@@ -4444,7 +4464,6 @@ body.light-body-theme {
     align-items: center;
     gap: 3px;
     white-space: nowrap;
-    animation: pulse-late-glow 2s infinite ease-in-out;
 }
 
 .sla-status-pill.late,
@@ -4452,7 +4471,6 @@ body.light-body-theme {
     background: #FEE2E2;
     color: #B91C1C;
     border: 1.5px solid #F87171;
-    animation: pulse-late-glow 1.8s infinite ease-in-out;
 }
 
 /* Side Card Enhancements */
@@ -5118,7 +5136,6 @@ body.dark-body-theme #btn-export-audit-log:hover {
     background: rgba(239, 68, 68, 0.15);
     color: #EF4444;
     border: 1px solid rgba(239, 68, 68, 0.35);
-    animation: pulse-late-glow 1.8s infinite ease-in-out;
     font-weight: 800;
 }
 
@@ -8182,6 +8199,18 @@ button:active:not(:disabled),
     color: #4ADE80 !important;
 }
 
+:is(html, body).dark-body-theme .inc-detail-card .user-offline-chip {
+    background-color: rgba(148, 163, 184, 0.16) !important;
+    border: 1px solid rgba(148, 163, 184, 0.35) !important;
+    color: #CBD5E1 !important;
+}
+
+:is(html, body).dark-body-theme .inc-detail-card .user-inactive-chip {
+    background-color: rgba(239, 68, 68, 0.18) !important;
+    border: 1px solid rgba(248, 113, 113, 0.42) !important;
+    color: #FCA5A5 !important;
+}
+
 :is(html, body).dark-body-theme .user-detail-avatar {
     border-color: #334155 !important;
 }
@@ -8339,21 +8368,75 @@ button:active:not(:disabled),
     color: #FFFFFF !important;
 }
 
-.btn-sla-info {
-    background: #EFF6FF;
-    border: 1px solid #93C5FD;
-    color: #1D4ED8;
+.btn-sla-info,
+.btn-info-action {
+    width: auto !important;
+    min-width: 66px;
+    height: 30px;
+    padding: 0 11px !important;
+    border-radius: 8px !important;
+    background: linear-gradient(135deg, #EFF6FF 0%, #DBEAFE 100%) !important;
+    border: 1px solid #93C5FD !important;
+    color: #1D4ED8 !important;
+    font-family: inherit;
     font-weight: 700;
-    font-size: 11px;
-    padding: 4px 8px;
-    border-radius: 6px;
+    font-size: 11.5px !important;
+    line-height: 1;
+    letter-spacing: 0.15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
+    transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.15s ease, box-shadow 0.18s ease;
+}
+
+.btn-sla-info svg,
+.btn-info-action svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    stroke: currentColor;
+}
+
+.btn-sla-info:hover,
+.btn-info-action:hover {
+    background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%) !important;
+    border-color: #1D4ED8 !important;
+    color: #FFFFFF !important;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28) !important;
+}
+
+.btn-sla-info:active,
+.btn-info-action:active {
+    transform: translateY(0);
 }
 
 :is(html, body).dark-body-theme .btn-sla-info,
+:is(html, body).dark-body-theme .btn-info-action,
 :is(html, body).dark-body-theme .btn-sla-return-mon {
-    background: rgba(37, 99, 235, 0.18) !important;
-    border-color: rgba(96, 165, 250, 0.42) !important;
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.22) 0%, rgba(59, 130, 246, 0.14) 100%) !important;
+    border-color: rgba(96, 165, 250, 0.45) !important;
     color: #93C5FD !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+:is(html, body).dark-body-theme .btn-sla-info:hover,
+:is(html, body).dark-body-theme .btn-info-action:hover {
+    background: linear-gradient(135deg, #2563EB 0%, #3B82F6 100%) !important;
+    border-color: #60A5FA !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 4px 14px rgba(59, 130, 246, 0.4) !important;
+}
+
+.btn-sla-info span,
+.btn-info-action span,
+:is(html, body).dark-body-theme .inc-data-table td .btn-sla-info span,
+:is(html, body).dark-body-theme .inc-data-table td .btn-info-action span {
+    color: inherit !important;
 }
 
 .btn-sla-return-mon {
@@ -9166,8 +9249,14 @@ button:active:not(:disabled),
 .sla-card-header-bar.is-frozen-header {
     position: relative;
     z-index: 40;
+    will-change: transform;
     background-color: #FFFFFF;
     box-shadow: 0 -16px 0 0 #FFFFFF, 0 12px 0 0 #FFFFFF;
+}
+
+.sla-enterprise-table tbody tr,
+.monitoring-table tbody tr {
+    contain: layout style;
 }
 
 :is(html, body).dark-body-theme .inc-table-header.is-frozen-header,
@@ -9179,6 +9268,7 @@ button:active:not(:disabled),
 .sla-enterprise-table thead.is-frozen-thead {
     position: relative;
     z-index: 35;
+    will-change: transform;
     box-shadow: 0 6px 14px -4px rgba(15, 23, 42, 0.22);
 }
 

@@ -29,6 +29,10 @@ if (typeof firebase !== 'undefined') {
     }
 
     window.db = firebase.firestore();
+    try {
+        // Cegah koneksi WebChannel Firestore menggantung diam-diam (timeout 25s) pada jaringan kantor/ISP tertentu
+        window.db.settings({ experimentalAutoDetectLongPolling: true, merge: true });
+    } catch (_) { }
     window.auth = firebase.auth();
     window.storage = (typeof firebase.storage === 'function') ? firebase.storage() : null;
 

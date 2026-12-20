@@ -34,11 +34,31 @@
     Header set X-Frame-Options "SAMEORIGIN"
     Header set X-XSS-Protection "1; mode=block"
     Header set Referrer-Policy "strict-origin-when-cross-origin"
+    Header set Permissions-Policy "geolocation=(), microphone=(), payment=()"
     Header set Content-Security-Policy "object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+</IfModule>
+
+# Enable GZIP Compression (menghemat 80-90% ukuran transfer JS, CSS, HTML & JSON!)
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/plain text/css text/javascript application/javascript application/x-javascript application/json image/svg+xml application/xml
+</IfModule>
+
+# Smart Browser Caching (Static assets & HTML revalidation)
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType text/html "access plus 0 seconds"
+    ExpiresByType text/css "access plus 1 hour"
+    ExpiresByType application/javascript "access plus 1 hour"
+    ExpiresByType text/javascript "access plus 1 hour"
+    ExpiresByType image/svg+xml "access plus 7 days"
+    ExpiresByType image/png "access plus 7 days"
+    ExpiresByType image/jpeg "access plus 7 days"
+    ExpiresByType image/webp "access plus 7 days"
 </IfModule>
 
 # Block direct HTTP access to sensitive credentials, internal helpers, archives, rules, and internal logs
-<FilesMatch "(^_auth_helper\.php$|firebase-adminsdk|service-account|package(-lock)?\.json|\.rules$|\.zip$|\.env)">
+<FilesMatch "(^_auth_helper\.php$|firebase-adminsdk|service-account|package(-lock)?\.json|\.rules$|\.zip$|\.env|\.bak$|\.sql$)">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

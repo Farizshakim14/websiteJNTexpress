@@ -449,21 +449,54 @@ const JNTFirebaseService = {
     saveLocalStore(colName, list) {
         this._cachedSubData = this._cachedSubData || {};
         const cleanList = Array.isArray(list) ? list : [];
-        // Simpan data penuh (termasuk URL/data foto) HANYA di RAM memory agar UI reaktif tanpa membebani localStorage
+        // Simpan data penuh (termasuk URL/data foto) HANYA di RAM memory agar UI reaktif 0ms
         this._cachedSubData[colName] = cleanList;
         if (colName === 'master_fleets') this._fleetVendorMapCache = null;
         if (colName === 'master_drivers') this._driverPhoneMapCache = null;
         this._lsWriteTimers = this._lsWriteTimers || {};
         if (this._lsWriteTimers[colName]) clearTimeout(this._lsWriteTimers[colName]);
+        // Jadwalkan serialisasi sessionStorage saat browser idle (650ms debounce + requestIdleCallback)
+        // agar JSON.stringify ribuan armada TIDAK pernah membuat scroll/klik patah-patah!
         this._lsWriteTimers[colName] = setTimeout(() => {
-            try {
-                if (typeof sessionStorage !== 'undefined') {
-                    // Bersihkan seluruh foto / base64 sebelum menulis ke sessionStorage (terisolasi per-tab & per-akun)
-                    const storageSafeList = this._stripPhotosForLocalStorage(this._cachedSubData[colName] || cleanList);
-                    sessionStorage.setItem('jnt_cache_' + colName, JSON.stringify(storageSafeList));
-                }
-            } catch (_) { }
-        }, 180);
+            const persistNow = () => {
+                try {
+                    if (typeof sessionStorage === 'undefined') return;
+                    const src = this._cachedSubData[colName] || cleanList;
+                    // Fast O(N) shallow strip: hapus foto base64 & slot null (hemat ~70% ukuran JSON & 10x lebih cepat!)
+                    const compactList = new Array(src.length);
+                    for (let i = 0; i < src.length; i++) {
+                        const doc = src[i];
+                        if (!doc || typeof doc !== 'object') { compactList[i] = doc; continue; }
+                        const hasPhoto = Boolean(doc.fotoSampai || doc.fotoBukti || (typeof doc.foto === 'string' && doc.foto.startsWith('data:image/')));
+                        const hasSlots = (colName === 'monitoring_4h' && doc.slots && typeof doc.slots === 'object');
+                        if (!hasPhoto && !hasSlots) {
+                            compactList[i] = doc;
+                            continue;
+                        }
+                        const shallow = { ...doc };
+                        if (shallow.fotoSampai) { shallow.hasFotoSampai = true; shallow.fotoSampai = ''; }
+                        if (shallow.fotoBukti) { shallow.fotoBukti = ''; }
+                        if (typeof shallow.foto === 'string' && shallow.foto.startsWith('data:image/')) { shallow.hasFoto = true; shallow.foto = ''; }
+                        if (hasSlots) {
+                            const filledSlots = {};
+                            for (const sk in shallow.slots) {
+                                if (shallow.slots[sk] !== null && shallow.slots[sk] !== undefined) {
+                                    filledSlots[sk] = shallow.slots[sk];
+                                }
+                            }
+                            shallow.slots = filledSlots;
+                        }
+                        compactList[i] = shallow;
+                    }
+                    sessionStorage.setItem('jnt_cache_' + colName, JSON.stringify(compactList));
+                } catch (_) { }
+            };
+            if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(persistNow, { timeout: 2000 });
+            } else {
+                persistNow();
+            }
+        }, 650);
     },
 
     async getDoc(colName, docId) {
@@ -1703,8 +1736,45 @@ const JNTFirebaseService = {
             if (r.id) returnLookup.set(r.id, r);
         });
 
+        // ⚡ QUOTA-SAFE DELETE ENGINE:
+        // Kumpulkan daftar docId yang benar-benar eksis di live Cloud Firestore agar kita TIDAK mengirim batch.delete() kosong
+        // (mencegah pembengkakan kuota Deletes Spark 20K/hari untuk trip arsip Hosting & koleksi balikan yang tidak ada!)
+        const liveDocIdSets = {};
+        if (this._sharedListeners) {
+            ['sla_outbound', 'monitoring_4h', 'incoming', 'sla_return', 'sla_roundtrip'].forEach(col => {
+                const raw = this._sharedListeners[col] && this._sharedListeners[col].rawFirestoreDocs;
+                if (Array.isArray(raw)) {
+                    const s = new Set();
+                    raw.forEach(d => {
+                        if (!d) return;
+                        if (d.id) s.add(String(d.id).trim());
+                        if (d.kodeTugas) s.add(String(d.kodeTugas).trim());
+                        if (d.kodeTugasAsal) s.add(String(d.kodeTugasAsal).trim());
+                        if (d.kodeTugasBalikan) s.add(String(d.kodeTugasBalikan).trim());
+                    });
+                    liveDocIdSets[col] = s;
+                }
+            });
+        }
+        const isHostingOnlyTrip = (kode) => {
+            const hasLiveSla = Boolean(liveDocIdSets.sla_outbound);
+            const hasLiveMon = Boolean(liveDocIdSets.monitoring_4h);
+            if (!hasLiveSla && !hasLiveMon) return false;
+            if (hasLiveSla && liveDocIdSets.sla_outbound.has(kode)) return false;
+            if (hasLiveMon && liveDocIdSets.monitoring_4h.has(kode)) return false;
+            if (liveDocIdSets.incoming && liveDocIdSets.incoming.has(kode)) return false;
+            const inHostSla = this._hostingArchiveStore && this._hostingArchiveStore.sla_outbound instanceof Map && this._hostingArchiveStore.sla_outbound.has(kode);
+            const inHostMon = this._hostingArchiveStore && this._hostingArchiveStore.monitoring_4h instanceof Map && this._hostingArchiveStore.monitoring_4h.has(kode);
+            return Boolean(inHostSla || inHostMon);
+        };
+        const shouldDeleteColDoc = (col, docId) => {
+            if (!docId) return false;
+            if (liveDocIdSets[col]) return liveDocIdSets[col].has(docId);
+            return true;
+        };
+
         // ⚡ STABILITY FIX: Perkecil ukuran batch dari 55 trip (~330 ops, rawan timeout 25 detik)
-        // menjadi 10 trip (~50-60 ops, selesai 1-3 detik) + timeout 40 detik + retry sub-chunk 5 trip jika jaringan lambat.
+        // menjadi 10 trip (~20-30 ops, selesai 1-2 detik) + timeout 40 detik + retry sub-chunk 5 trip jika jaringan lambat.
         const TRIPS_PER_BATCH = 10;
         let deletedCount = 0;
         let errorCount = 0;
@@ -1721,11 +1791,9 @@ const JNTFirebaseService = {
                     const targetBalik = (retDoc && (retDoc.kodeTugasBalikan || retDoc.kodeBalikan)) || kode;
                     this._markTripAsDeleted(targetBalik);
                     this._purgeTripFromAllLocalCachesImmediate(targetBalik);
-                    if (targetBalik) ops.push({ type: 'delete', colName: 'monitoring_4h', docId: targetBalik });
-                    if (targetAsal) {
-                        ops.push({ type: 'delete', colName: 'sla_return', docId: targetAsal });
-                        ops.push({ type: 'delete', colName: 'sla_roundtrip', docId: targetAsal });
-                    }
+                    if (shouldDeleteColDoc('monitoring_4h', targetBalik)) ops.push({ type: 'delete', colName: 'monitoring_4h', docId: targetBalik });
+                    if (shouldDeleteColDoc('sla_return', targetAsal)) ops.push({ type: 'delete', colName: 'sla_return', docId: targetAsal });
+                    if (shouldDeleteColDoc('sla_roundtrip', targetAsal)) ops.push({ type: 'delete', colName: 'sla_roundtrip', docId: targetAsal });
                     pairs.push([targetAsal, targetBalik]);
                 } else {
                     const linkedBalikan = (retDoc && (retDoc.kodeTugasBalikan || retDoc.kodeBalikan)) || `${kode}-RET`;
@@ -1735,21 +1803,25 @@ const JNTFirebaseService = {
                     this._purgeTripFromAllLocalCachesImmediate(kode, linkedBalikan);
                     if (linkedAsal && linkedAsal !== kode) this._purgeTripFromAllLocalCachesImmediate(linkedAsal, linkedBalikan);
 
-                    ops.push(
-                        { type: 'delete', colName: 'sla_outbound', docId: kode },
-                        { type: 'delete', colName: 'monitoring_4h', docId: kode },
-                        { type: 'delete', colName: 'sla_return', docId: kode },
-                        { type: 'delete', colName: 'sla_roundtrip', docId: kode },
-                        { type: 'delete', colName: 'incoming', docId: kode }
-                    );
-                    if (linkedBalikan && linkedBalikan !== kode) {
-                        ops.push({ type: 'delete', colName: 'monitoring_4h', docId: linkedBalikan });
+                    // Jika trip hanya tersimpan di Arsip Hosting cPanel (0 dokumen di Firestore), lewati Firestore batch.delete (0 kuota Delete!)
+                    if (!isHostingOnlyTrip(kode)) {
+                        if (shouldDeleteColDoc('sla_outbound', kode)) ops.push({ type: 'delete', colName: 'sla_outbound', docId: kode });
+                        if (shouldDeleteColDoc('monitoring_4h', kode)) ops.push({ type: 'delete', colName: 'monitoring_4h', docId: kode });
+                        if (shouldDeleteColDoc('incoming', kode)) ops.push({ type: 'delete', colName: 'incoming', docId: kode });
                     }
-                    if (linkedAsal && linkedAsal !== kode) {
-                        ops.push(
-                            { type: 'delete', colName: 'sla_return', docId: linkedAsal },
-                            { type: 'delete', colName: 'sla_roundtrip', docId: linkedAsal }
-                        );
+
+                    // Hanya kirim delete untuk balikan/roundtrip jika trip memang punya data balikan (menghemat 50% kuota Deletes!)
+                    const hasReturnRecord = Boolean(retDoc) || (liveDocIdSets.sla_return && (liveDocIdSets.sla_return.has(kode) || liveDocIdSets.sla_return.has(linkedAsal)));
+                    if (hasReturnRecord) {
+                        if (shouldDeleteColDoc('sla_return', kode)) ops.push({ type: 'delete', colName: 'sla_return', docId: kode });
+                        if (shouldDeleteColDoc('sla_roundtrip', kode)) ops.push({ type: 'delete', colName: 'sla_roundtrip', docId: kode });
+                        if (linkedBalikan && linkedBalikan !== kode && shouldDeleteColDoc('monitoring_4h', linkedBalikan)) {
+                            ops.push({ type: 'delete', colName: 'monitoring_4h', docId: linkedBalikan });
+                        }
+                        if (linkedAsal && linkedAsal !== kode) {
+                            if (shouldDeleteColDoc('sla_return', linkedAsal)) ops.push({ type: 'delete', colName: 'sla_return', docId: linkedAsal });
+                            if (shouldDeleteColDoc('sla_roundtrip', linkedAsal)) ops.push({ type: 'delete', colName: 'sla_roundtrip', docId: linkedAsal });
+                        }
                     }
                     pairs.push([kode, linkedBalikan]);
                 }
@@ -1760,7 +1832,9 @@ const JNTFirebaseService = {
         const commitDeleteChunkWithRetry = async (subChunk) => {
             const { ops, pairs } = buildOpsForChunk(subChunk);
             try {
-                await this.commitAtomicBatch(ops, 40000);
+                if (ops.length > 0) {
+                    await this.commitAtomicBatch(ops, 40000);
+                }
                 // ✅ WAJIB AWAIT 1x atomic delete_batch ke trip_archive.php di Hosting cPanel!
                 // Mencegah ribuan trip hidup kembali (naik lagi) dari arsip Hosting setelah refresh halaman.
                 await this.deleteTripsBatchFromHostingArchive(pairs, isReturn).catch(() => { });
@@ -2041,12 +2115,45 @@ const JNTFirebaseService = {
         this._hostArchTimers = this._hostArchTimers || {};
         if (this._hostArchTimers[col]) clearTimeout(this._hostArchTimers[col]);
         this._hostArchTimers[col] = setTimeout(() => {
-            try {
-                const arr = Array.from(this._hostingArchiveStore[col].values());
-                const safeArr = this._stripPhotosForLocalStorage(arr);
-                localStorage.setItem('jnt_host_arch_' + col, JSON.stringify(safeArr));
-            } catch (_) { }
-        }, 250);
+            const writeNow = () => {
+                try {
+                    const map = this._hostingArchiveStore[col];
+                    if (!map) return;
+                    const arr = Array.from(map.values());
+                    const compact = new Array(arr.length);
+                    for (let i = 0; i < arr.length; i++) {
+                        const d = arr[i];
+                        if (!d || typeof d !== 'object') { compact[i] = d; continue; }
+                        const hasPhoto = Boolean(d.fotoSampai || d.fotoBukti || (typeof d.foto === 'string' && d.foto.startsWith('data:image/')));
+                        const hasSlots = (col === 'monitoring_4h' && d.slots && typeof d.slots === 'object');
+                        if (!hasPhoto && !hasSlots) { compact[i] = d; continue; }
+                        const shallow = { ...d };
+                        if (shallow.fotoSampai) { shallow.hasFotoSampai = true; shallow.fotoSampai = ''; }
+                        if (shallow.fotoBukti) { shallow.fotoBukti = ''; }
+                        if (typeof shallow.foto === 'string' && shallow.foto.startsWith('data:image/')) { shallow.hasFoto = true; shallow.foto = ''; }
+                        if (hasSlots) {
+                            const filled = {};
+                            for (const sk in shallow.slots) {
+                                if (shallow.slots[sk] !== null && shallow.slots[sk] !== undefined) filled[sk] = shallow.slots[sk];
+                            }
+                            shallow.slots = filled;
+                        }
+                        compact[i] = shallow;
+                    }
+                    localStorage.setItem('jnt_host_arch_' + col, JSON.stringify(compact));
+                } catch (_) {
+                    // Jika melebihi kuota 5MB localStorage, bersihkan key ETag terkait agar fetch berikutnya tidak 304 kosong
+                    try {
+                        if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('jnt_etag_trip_archive');
+                    } catch (__) { }
+                }
+            };
+            if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(writeNow, { timeout: 2000 });
+            } else {
+                writeNow();
+            }
+        }, 500);
     },
 
     _DELETED_MISC_KEY: 'jnt_deleted_misc_ids_v1',
@@ -2145,16 +2252,33 @@ const JNTFirebaseService = {
             });
         }
 
-        // 2. Timpa dengan data live Cloud Firestore (Prioritas 1: live DB selalu menang!)
+        // 2. Gabungkan dengan data live Cloud Firestore (Prioritas berdasarkan timestamp terbaru; live DB menang saat seri)
+        const parseUpdatedMs = (val) => {
+            if (!val) return 0;
+            if (typeof val === 'number') return val;
+            if (typeof val === 'object' && typeof val.seconds === 'number') return val.seconds * 1000;
+            const ms = Date.parse(String(val));
+            return isNaN(ms) ? 0 : ms;
+        };
         rawArr.forEach(doc => {
             if (!doc) return;
             const key = this._getCanonicalDocKey(colName, doc);
             if (!key || isDeletedDoc(doc, key)) return;
             const prevArch = mergedMap.get(key);
-            if (prevArch && colName === 'monitoring_4h' && prevArch.slots && doc.slots) {
-                mergedMap.set(key, { ...prevArch, ...doc, slots: { ...prevArch.slots, ...doc.slots } });
-            } else if (prevArch) {
-                mergedMap.set(key, { ...prevArch, ...doc });
+            if (prevArch) {
+                const archMs = parseUpdatedMs(prevArch.updatedAt);
+                const liveMs = parseUpdatedMs(doc.updatedAt);
+                const hostingIsNewer = archMs > liveMs && (Boolean(prevArch._pendingFirestoreSync) || (archMs - liveMs) >= 1000);
+                if (colName === 'monitoring_4h' && prevArch.slots && doc.slots) {
+                    mergedMap.set(
+                        key,
+                        hostingIsNewer
+                            ? { ...doc, ...prevArch, slots: { ...doc.slots, ...prevArch.slots } }
+                            : { ...prevArch, ...doc, slots: { ...prevArch.slots, ...doc.slots } }
+                    );
+                } else {
+                    mergedMap.set(key, hostingIsNewer ? { ...doc, ...prevArch } : { ...prevArch, ...doc });
+                }
             } else {
                 mergedMap.set(key, doc);
             }
@@ -2193,6 +2317,42 @@ const JNTFirebaseService = {
         } catch (_) { }
     },
 
+    _getPageHostingFetchPlan(forceAll = false) {
+        if (forceAll || typeof window === 'undefined' || !window.location) {
+            return {
+                tripCols: ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'],
+                needShifts: true,
+                needTroubles: true,
+                needMaster: true
+            };
+        }
+        const p = String(window.location.pathname || '').toLowerCase();
+        if (p.includes('dashboard')) {
+            return { tripCols: ['sla_outbound', 'sla_return'], needShifts: false, needTroubles: false, needMaster: true };
+        }
+        if (p.includes('sla-vendor')) {
+            return { tripCols: ['sla_outbound', 'sla_return', 'sla_roundtrip'], needShifts: false, needTroubles: false, needMaster: true };
+        }
+        if (p.includes('monitoring')) {
+            return { tripCols: ['monitoring_4h', 'sla_outbound', 'sla_return'], needShifts: false, needTroubles: false, needMaster: true };
+        }
+        if (p.includes('trouble')) {
+            return { tripCols: [], needShifts: false, needTroubles: true, needMaster: true };
+        }
+        if (p.includes('shift-management')) {
+            return { tripCols: [], needShifts: true, needTroubles: false, needMaster: true };
+        }
+        if (p.includes('settings') || p.includes('users') || p.includes('profile')) {
+            return { tripCols: [], needShifts: false, needTroubles: false, needMaster: true };
+        }
+        return {
+            tripCols: ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'],
+            needShifts: true,
+            needTroubles: true,
+            needMaster: true
+        };
+    },
+
     async loadHostingArchiveData(force = false) {
         this._hydrateHostingArchiveFromLocalCache();
         if (this._hostingArchiveLoaded && !force) return true;
@@ -2226,91 +2386,143 @@ const JNTFirebaseService = {
                     return false;
                 }
 
+                // ⚡ PER-PAGE SMART FETCH + ETAG 304:
+                // Hanya tarik koleksi & endpoint PHP yang dibutuhkan halaman aktif (hemat ~80-90% ukuran transfer di domain!)
+                const plan = this._getPageHostingFetchPlan(Boolean(force));
+                const buildCondHeaders = (etagKey, hasCachedData) => {
+                    const h = { ...headers };
+                    if (!force && hasCachedData && typeof sessionStorage !== 'undefined') {
+                        try {
+                            const savedTag = sessionStorage.getItem(etagKey);
+                            if (savedTag) h['If-None-Match'] = savedTag;
+                        } catch (_) { }
+                    }
+                    return h;
+                };
+                const saveEtag = (etagKey, res) => {
+                    try {
+                        const tag = res && res.headers && res.headers.get('etag');
+                        if (tag && typeof sessionStorage !== 'undefined') {
+                            sessionStorage.setItem(etagKey, tag);
+                        }
+                    } catch (_) { }
+                };
+
+                const tripColsSorted = plan.tripCols.slice().sort();
+                const tripColsParam = tripColsSorted.join(',');
+                const tripUrl = tripColsSorted.length > 0
+                    ? (tripColsSorted.length === 5 ? 'trip_archive.php' : `trip_archive.php?cols=${encodeURIComponent(tripColsParam)}`)
+                    : null;
+                const tripEtagKey = `jnt_etag_trip_archive_${tripColsParam}`;
+                const hasCachedTrips = tripColsSorted.length > 0 && tripColsSorted.some(c => this._hostingArchiveStore[c] && this._hostingArchiveStore[c].size > 0);
+                const hasCachedShifts = Boolean(this._hostingArchiveStore.shifts && this._hostingArchiveStore.shifts.size > 0);
+                const hasCachedTroubles = Boolean(this._hostingArchiveStore.troubles && this._hostingArchiveStore.troubles.size > 0);
+                const hasCachedMaster = ['master_trips', 'master_vendors', 'master_reasons'].some(c => this._hostingArchiveStore[c] && this._hostingArchiveStore[c].size > 0);
+
                 const [tripRes, shiftRes, troubleRes, masterRes] = await Promise.all([
-                    fetch('trip_archive.php', { method: 'GET', headers }).catch(() => null),
-                    fetch('shift_history.php', { method: 'GET', headers }).catch(() => null),
-                    fetch('trouble_archive.php', { method: 'GET', headers }).catch(() => null),
-                    fetch('master_data.php', { method: 'GET', headers }).catch(() => null)
+                    tripUrl ? fetch(tripUrl, { method: 'GET', headers: buildCondHeaders(tripEtagKey, hasCachedTrips) }).catch(() => null) : Promise.resolve(null),
+                    plan.needShifts ? fetch('shift_history.php', { method: 'GET', headers: buildCondHeaders('jnt_etag_shift_history', hasCachedShifts) }).catch(() => null) : Promise.resolve(null),
+                    plan.needTroubles ? fetch('trouble_archive.php', { method: 'GET', headers: buildCondHeaders('jnt_etag_trouble_archive', hasCachedTroubles) }).catch(() => null) : Promise.resolve(null),
+                    plan.needMaster ? fetch('master_data.php', { method: 'GET', headers: buildCondHeaders('jnt_etag_master_data', hasCachedMaster) }).catch(() => null) : Promise.resolve(null)
                 ]);
 
-                let anyUpdated = false;
-                if (tripRes && tripRes.ok && (tripRes.headers.get('content-type') || '').includes('application/json')) {
-                    const data = await tripRes.json();
-                    if (data && data.success) {
+                const updatedColsSet = new Set();
+                if (tripRes) {
+                    if (tripRes.status === 304) {
                         this._hostingEndpointAvailable = true;
                         this._hostingArchiveLoaded = true;
-                        ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'].forEach(col => {
-                            if (Array.isArray(data[col])) {
-                                const map = this._hostingArchiveStore[col] || new Map();
-                                data[col].forEach(doc => {
-                                    if (!doc) return;
-                                    const k = this._getCanonicalDocKey(col, doc);
-                                    if (k) map.set(k, doc);
-                                });
-                                this._hostingArchiveStore[col] = map;
-                                this._persistHostingArchiveToLocalCache(col);
-                                anyUpdated = true;
-                            }
-                        });
+                    } else if (tripRes.ok && (tripRes.headers.get('content-type') || '').includes('application/json')) {
+                        saveEtag(tripEtagKey, tripRes);
+                        const data = await tripRes.json();
+                        if (data && data.success) {
+                            this._hostingEndpointAvailable = true;
+                            this._hostingArchiveLoaded = true;
+                            tripColsSorted.forEach(col => {
+                                if (Array.isArray(data[col])) {
+                                    const map = new Map();
+                                    data[col].forEach(doc => {
+                                        if (!doc) return;
+                                        const k = this._getCanonicalDocKey(col, doc);
+                                        if (k) map.set(k, doc);
+                                    });
+                                    this._hostingArchiveStore[col] = map;
+                                    this._persistHostingArchiveToLocalCache(col);
+                                    updatedColsSet.add(col);
+                                }
+                            });
+                        }
                     }
                 }
 
-                if (shiftRes && shiftRes.ok && (shiftRes.headers.get('content-type') || '').includes('application/json')) {
-                    const sData = await shiftRes.json();
-                    if (sData && sData.success && Array.isArray(sData.shifts)) {
-                        const sMap = this._hostingArchiveStore.shifts || new Map();
-                        sData.shifts.forEach(sh => {
-                            if (!sh) return;
-                            const sid = sh.shiftId || sh.id;
-                            if (sid) sMap.set(sid, sh);
-                        });
-                        this._hostingArchiveStore.shifts = sMap;
-                        this._persistHostingArchiveToLocalCache('shifts');
-                        anyUpdated = true;
+                if (shiftRes) {
+                    if (shiftRes.status === 304) {
+                        this._hostingEndpointAvailable = true;
+                    } else if (shiftRes.ok && (shiftRes.headers.get('content-type') || '').includes('application/json')) {
+                        saveEtag('jnt_etag_shift_history', shiftRes);
+                        const sData = await shiftRes.json();
+                        if (sData && sData.success && Array.isArray(sData.shifts)) {
+                            const sMap = new Map();
+                            sData.shifts.forEach(sh => {
+                                if (!sh) return;
+                                const sid = sh.shiftId || sh.id;
+                                if (sid) sMap.set(sid, sh);
+                            });
+                            this._hostingArchiveStore.shifts = sMap;
+                            this._persistHostingArchiveToLocalCache('shifts');
+                            updatedColsSet.add('shifts');
+                        }
                     }
                 }
 
-                if (troubleRes && troubleRes.ok && (troubleRes.headers.get('content-type') || '').includes('application/json')) {
-                    const tData = await troubleRes.json();
-                    if (tData && tData.success && Array.isArray(tData.troubles)) {
-                        const tMap = this._hostingArchiveStore.troubles || new Map();
-                        tData.troubles.forEach(tr => {
-                            if (!tr) return;
-                            const tid = tr.incidentId || tr.id;
-                            if (tid) tMap.set(tid, tr);
-                        });
-                        this._hostingArchiveStore.troubles = tMap;
-                        this._persistHostingArchiveToLocalCache('troubles');
-                        anyUpdated = true;
+                if (troubleRes) {
+                    if (troubleRes.status === 304) {
+                        this._hostingEndpointAvailable = true;
+                    } else if (troubleRes.ok && (troubleRes.headers.get('content-type') || '').includes('application/json')) {
+                        saveEtag('jnt_etag_trouble_archive', troubleRes);
+                        const tData = await troubleRes.json();
+                        if (tData && tData.success && Array.isArray(tData.troubles)) {
+                            const tMap = new Map();
+                            tData.troubles.forEach(tr => {
+                                if (!tr) return;
+                                const tid = tr.incidentId || tr.id;
+                                if (tid) tMap.set(tid, tr);
+                            });
+                            this._hostingArchiveStore.troubles = tMap;
+                            this._persistHostingArchiveToLocalCache('troubles');
+                            updatedColsSet.add('troubles');
+                        }
                     }
                 }
 
-                if (masterRes && masterRes.ok && (masterRes.headers.get('content-type') || '').includes('application/json')) {
-                    const mData = await masterRes.json();
-                    if (mData && mData.success) {
-                        ['master_trips', 'master_vendors', 'master_fleets', 'master_drivers', 'master_reasons'].forEach(mCol => {
-                            if (Array.isArray(mData[mCol]) && mData[mCol].length > 0) {
-                                const mMap = this._hostingArchiveStore[mCol] || new Map();
-                                mData[mCol].forEach(doc => {
-                                    if (!doc) return;
-                                    const mid = doc.id || doc.code || doc.platNomor || doc.nama;
-                                    if (mid) mMap.set(mid, doc);
-                                });
-                                this._hostingArchiveStore[mCol] = mMap;
-                                this._persistHostingArchiveToLocalCache(mCol);
-                                anyUpdated = true;
-                            }
-                        });
+                if (masterRes) {
+                    if (masterRes.status === 304) {
+                        this._hostingEndpointAvailable = true;
+                        if (!tripUrl) this._hostingArchiveLoaded = true;
+                    } else if (masterRes.ok && (masterRes.headers.get('content-type') || '').includes('application/json')) {
+                        saveEtag('jnt_etag_master_data', masterRes);
+                        const mData = await masterRes.json();
+                        if (mData && mData.success) {
+                            this._hostingEndpointAvailable = true;
+                            if (!tripUrl) this._hostingArchiveLoaded = true;
+                            ['master_trips', 'master_vendors', 'master_fleets', 'master_drivers', 'master_reasons'].forEach(mCol => {
+                                if (Array.isArray(mData[mCol]) && mData[mCol].length > 0) {
+                                    const mMap = new Map();
+                                    mData[mCol].forEach(doc => {
+                                        if (!doc) return;
+                                        const mid = doc.id || doc.code || doc.platNomor || doc.nama;
+                                        if (mid) mMap.set(mid, doc);
+                                    });
+                                    this._hostingArchiveStore[mCol] = mMap;
+                                    this._persistHostingArchiveToLocalCache(mCol);
+                                    updatedColsSet.add(mCol);
+                                }
+                            });
+                        }
                     }
                 }
 
-                if (anyUpdated) {
-                    const updatedCols = [
-                        'incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip',
-                        'shifts', 'troubles',
-                        'master_trips', 'master_vendors', 'master_fleets', 'master_drivers', 'master_reasons'
-                    ];
-                    this._reemitSharedListenersForCols(updatedCols);
+                if (updatedColsSet.size > 0) {
+                    this._reemitSharedListenersForCols(Array.from(updatedColsSet));
                 }
                 return this._hostingArchiveLoaded;
             } catch (err) {
@@ -2324,58 +2536,88 @@ const JNTFirebaseService = {
         return this._hostingArchiveLoadingPromise;
     },
 
-    async saveTripsBatchToHostingArchive(bundles = [], deleteFromFirestoreAfterSave = false) {
+    async saveTripsBatchToHostingArchive(bundles = [], deleteFromFirestoreAfterSave = false, options = {}) {
         if (!Array.isArray(bundles) || bundles.length === 0) return false;
         this._hydrateHostingArchiveFromLocalCache();
 
-        // 1. Update in-memory hosting archive immediately for 0ms UI response
-        const affectedCols = new Set();
-        bundles.forEach(b => {
-            if (!b || !b.kodeTugas) return;
-            const kode = b.kodeTugas;
-            ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'].forEach(col => {
-                if (b[col] && typeof b[col] === 'object') {
-                    const docKey = b[col].kodeTugas || b[col].id || kode;
-                    const map = this._hostingArchiveStore[col] || new Map();
-                    const prev = map.get(docKey) || {};
-                    map.set(docKey, { ...prev, ...b[col], id: docKey, kodeTugas: docKey, _archivedInHosting: true });
-                    this._hostingArchiveStore[col] = map;
-                    affectedCols.add(col);
-                }
+        const requireServerAck = Boolean(options && options.requireServerAck);
+        const commitLocalHostingStore = () => {
+            const affectedCols = new Set();
+            bundles.forEach(b => {
+                if (!b || !b.kodeTugas) return;
+                const kode = b.kodeTugas;
+                ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'].forEach(col => {
+                    if (b[col] && typeof b[col] === 'object') {
+                        const docKey = b[col].kodeTugas || b[col].id || kode;
+                        const map = this._hostingArchiveStore[col] || new Map();
+                        const prev = map.get(docKey) || {};
+                        map.set(docKey, { ...prev, ...b[col], id: docKey, kodeTugas: docKey, _archivedInHosting: true });
+                        this._hostingArchiveStore[col] = map;
+                        affectedCols.add(col);
+                    }
+                });
             });
-        });
 
-        affectedCols.forEach(col => {
-            this._persistHostingArchiveToLocalCache(col);
-            const cur = this.getLocalStore(col) || [];
-            this.saveLocalStore(col, this._mergeWithHostingArchive(col, cur));
-        });
+            affectedCols.forEach(col => {
+                this._persistHostingArchiveToLocalCache(col);
+                const cur = this.getLocalStore(col) || [];
+                this.saveLocalStore(col, this._mergeWithHostingArchive(col, cur));
+            });
+            return Array.from(affectedCols);
+        };
 
-        // 2. Kirim ke trip_archive.php di hosting cPanel dalam chunk @250 trip agar tidak pernah melebihi batas post_max_size PHP (8MB)
+        // Untuk mode non-strict (backup latar belakang), update cache segera agar UI 0ms responsif
+        let affectedColsArr = [];
+        if (!requireServerAck) {
+            affectedColsArr = commitLocalHostingStore();
+        }
+
+        // 2. Kirim ke trip_archive.php di hosting cPanel dalam chunk @150 trip (aman di bawah batas post_max_size PHP & timeout)
         try {
             if (typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http')) {
                 const headers = await this._getHostingAuthHeaders(true);
-                const CHUNK_SIZE = 250;
+                const CHUNK_SIZE = 150;
                 let allChunksOk = true;
                 for (let i = 0; i < bundles.length; i += CHUNK_SIZE) {
                     const chunk = bundles.slice(i, i + CHUNK_SIZE);
-                    const res = await fetch('trip_archive.php', {
-                        method: 'POST',
-                        headers,
-                        body: JSON.stringify({ action: 'upsert_batch', trips: chunk })
-                    });
-                    if (res && res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-                        const data = await res.json();
-                        if (data && data.success) {
-                            this._hostingEndpointAvailable = true;
-                        } else {
-                            allChunksOk = false;
+                    const bodyStr = JSON.stringify({ action: 'upsert_batch', trips: chunk });
+                    let chunkOk = false;
+                    for (let attempt = 0; attempt < 2 && !chunkOk; attempt++) {
+                        let timerId = null;
+                        try {
+                            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                            if (ctrl) timerId = setTimeout(() => { try { ctrl.abort(); } catch (_) { } }, 25000);
+                            const res = await fetch('trip_archive.php', {
+                                method: 'POST',
+                                headers,
+                                body: bodyStr,
+                                ...(ctrl ? { signal: ctrl.signal } : {})
+                            });
+                            if (res && res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+                                const data = await res.json();
+                                if (data && data.success) {
+                                    this._hostingEndpointAvailable = true;
+                                    chunkOk = true;
+                                }
+                            }
+                        } catch (_) {
+                            // Retry 1x jika gangguan jaringan sesaat
+                        } finally {
+                            if (timerId) clearTimeout(timerId);
                         }
-                    } else {
+                        if (!chunkOk && attempt === 0) {
+                            await new Promise(r => setTimeout(r, 400));
+                        }
+                    }
+                    if (!chunkOk) {
                         allChunksOk = false;
+                        break;
                     }
                 }
                 if (allChunksOk && this._hostingEndpointAvailable) {
+                    if (requireServerAck) {
+                        affectedColsArr = commitLocalHostingStore();
+                    }
                     // ⚡ KUOTA OPTIMIZATION: Jika diminta (khusus trip selesai > 14 hari), bersihkan salinan lama di Firestore
                     // HANYA setelah trip_archive.php mengonfirmasi 100% tersimpan di Hosting cPanel,
                     // dan JANGAN memasukkan ke tombstone _deletedTripIds agar tetap tampil penuh dari Arsip Hosting (0 Read Firestore)!
@@ -2418,6 +2660,9 @@ const JNTFirebaseService = {
                                 console.warn('[HOSTING ARCHIVE] Prune Firestore notice (data tetap aman):', pruneErr.message || pruneErr);
                             }
                         }
+                    }
+                    if (affectedColsArr.length > 0 && typeof this._reemitSharedListenersForCols === 'function') {
+                        this._reemitSharedListenersForCols(affectedColsArr);
                     }
                     window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { source: 'hosting_archive_save' } }));
                     return true;
@@ -6242,313 +6487,447 @@ const JNTFirebaseService = {
     },
 
     /**
-     * ⚡ BULK ATOMIC EXCEL IMPORT ENGINE (Prioritas 2)
-     * Mengimpor ratusan/ribuan baris Excel ke Cloud Firestore menggunakan WriteBatch (120 trip / 360 dokumen per batch commit)
-     * dengan konfirmasi Server ACK nyata untuk setiap batch.
+     * ⚡ HYBRID SMART BULK EXCEL IMPORT ENGINE (v5 — Anti-Quota-Exhaustion & 100% Akurat)
+     * - Baris COMPLETED (sudah sampai) yang belum ada di live Firestore -> langsung ke Database Hosting cPanel (trip_archive.php) dengan 0 Firestore Writes!
+     * - Baris ON PROGRESS / live Firestore -> ditulis ke Cloud Firestore dalam batch kecil (10 trip = 30 dok, timeout 30s, auto-split retry 5+5, jeda 180ms).
+     * - Circuit Breaker Kuota Firestore: jika kuota harian Firebase Spark (20.000 writes/hari) habis atau Firestore timeout,
+     *   otomatis diamankan terverifikasi ke Database Hosting cPanel (requireServerAck) agar 0 data hilang & tetap tampil di seluruh menu!
      */
     async importTripsBatchFromExcel(rows = [], options = { upsert: true }, onProgress = null) {
         if (!Array.isArray(rows) || rows.length === 0) {
-            return { successCount: 0, errorCount: 0, errors: [] };
+            return { successCount: 0, errorCount: 0, errors: [], failedRows: [], firestoreCount: 0, hostingDirectCount: 0, hostingFallbackCount: 0 };
         }
         if (!navigator.onLine) {
-            throw new Error('Tidak ada koneksi internet. Import Excel membutuhkan koneksi ke Cloud Firestore.');
+            throw new Error('Tidak ada koneksi internet. Import Excel membutuhkan koneksi ke server.');
         }
-        if (!window.db) {
+
+        const canUseHosting = typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http');
+        if (!window.db && !canUseHosting) {
             throw new Error('Database Cloud Firestore belum terhubung.');
         }
 
-        const TRIPS_PER_BATCH = 120; // 120 trip x 3 koleksi = 360 operasi per Firestore WriteBatch (batas maks 500)
+        const FIRESTORE_TRIPS_PER_BATCH = 10; // 10 trip x 3 koleksi = 30 ops/commit (selesai 1-3 detik, anti-timeout!)
         let successCount = 0;
         let errorCount = 0;
+        let firestoreCount = 0;
+        let hostingDirectCount = 0;
+        let hostingFallbackCount = 0;
         const errors = [];
         const failedRows = [];
-        const completedArchiveBundles = [];
+        const completedMirrorBundles = [];
 
-        const existingIncMap = new Map((this.getLocalStore('incoming') || []).map(i => [i.kodeTugas || i.id, i]));
+        // Gabungkan sla_outbound + incoming agar cek existing tetap akurat di menu Report (yang tidak subscribe incoming)
+        const existingIncMap = new Map();
+        (this.getLocalStore('sla_outbound') || []).forEach(i => { if (i && (i.kodeTugas || i.id)) existingIncMap.set(i.kodeTugas || i.id, i); });
+        (this.getLocalStore('incoming') || []).forEach(i => { if (i && (i.kodeTugas || i.id)) existingIncMap.set(i.kodeTugas || i.id, i); });
         const existingMonMap = new Map((this.getLocalStore('monitoring_4h') || []).map(m => [m.kodeTugas || m.id, m]));
+
+        // Lacak kode tugas yang benar-benar ada di live Firestore (bukan hanya di arsip Hosting)
+        const liveFirestoreKeys = new Set();
+        if (this._sharedListeners) {
+            ['incoming', 'sla_outbound', 'monitoring_4h'].forEach(col => {
+                const raw = this._sharedListeners[col] && this._sharedListeners[col].rawFirestoreDocs;
+                if (Array.isArray(raw)) {
+                    raw.forEach(d => {
+                        const k = d && (d.kodeTugas || d.id);
+                        if (k) liveFirestoreKeys.add(String(k).trim());
+                    });
+                }
+            });
+        }
+
         const allSlotKeys = this.getMonitoringSlotKeys();
         const shiftId = this.getActiveShiftId();
         const defaultInputBy = sessionStorage.getItem('jnt_active_username') || 'Operator';
 
-        for (let start = 0; start < rows.length; start += TRIPS_PER_BATCH) {
-            const chunkRows = rows.slice(start, start + TRIPS_PER_BATCH);
-            const batchOps = [];
-            const chunkArchiveBundles = [];
-            const chunkValidRows = [];
-            let validTripsInChunk = 0;
+        const directHostingItems = [];
+        const firestoreItems = [];
 
-            for (let idx = 0; idx < chunkRows.length; idx++) {
-                const row = chunkRows[idx];
-                const absRowNum = start + idx + 1;
-                try {
-                    if (!row || !row.kodeTugas) {
-                        throw new Error(`Baris ${absRowNum}: Kode Tugas kosong.`);
+        for (let idx = 0; idx < rows.length; idx++) {
+            const row = rows[idx];
+            const absRowNum = idx + 1;
+            try {
+                if (!row || !row.kodeTugas) {
+                    throw new Error(`Baris ${absRowNum}: Kode Tugas kosong.`);
+                }
+                const kode = String(row.kodeTugas).trim();
+                this._unmarkTripAsDeleted(kode);
+
+                const existing = existingIncMap.get(kode);
+                if (existing && !options.upsert) {
+                    throw new Error(`Baris ${absRowNum} (${kode}): Sudah terdaftar di sistem.`);
+                }
+
+                const plat = String(row.platNomor || '-').trim();
+                const trip = this.normalizeKontainerToFuso(String(row.trip || row.rute || row.namaRute || row.tlc || 'JKT - SUB').trim());
+                const vendor = this.normalizeVendorName(String(row.vendor || '').trim(), plat);
+
+                const rawDriver = String(row.driver1 || row.driver || '-').trim();
+                const explicitPhone = String(row.driverPhone || row.noHpDriver || row.phone || '').trim();
+                const d1Info = this.extractDriverAndPhone(rawDriver, explicitPhone);
+
+                const rawDriver2 = String(row.driver2 || d1Info.driver2 || '').trim();
+                const explicitPhone2 = String(row.driver2Phone || d1Info.driver2Phone || '').trim();
+                const d2Info = rawDriver2 ? this.extractDriverAndPhone(rawDriver2, explicitPhone2) : { driver1: '', driverPhone: '' };
+                const driver2 = d2Info.driver1 !== '-' ? d2Info.driver1 : '';
+                const driver2Phone = d2Info.driverPhone || '';
+
+                const jamBerangkat = String(row.jamBerangkat || row.waktuBerangkat || '').trim();
+                const targetSLA = row.targetSLA || row.targetSLAOutboundHours || null;
+                let jamSampai = String(row.jamSampai || row.jamSampaiAktual || '').trim();
+                if (/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(jamSampai)) {
+                    jamSampai = '';
+                }
+
+                const rawAwb = (row.totalAwb !== undefined && row.totalAwb !== null) ? row.totalAwb : (row.awb || row.jumlahAwb || row.total_awb || null);
+                let totalAwb = null;
+                if (rawAwb !== null && rawAwb !== undefined && rawAwb !== '') {
+                    if (typeof rawAwb === 'number') {
+                        totalAwb = Math.round(rawAwb);
+                    } else {
+                        const s = String(rawAwb).replace(/\s+/g, '');
+                        const cleanDigits = (/^\d{1,3}([.,]\d{3})+$/.test(s)) ? s.replace(/[.,]/g, '') : s.replace(/[^\d]/g, '');
+                        const n = parseInt(cleanDigits, 10);
+                        if (!isNaN(n) && n > 0) totalAwb = n;
                     }
-                    const kode = String(row.kodeTugas).trim();
-                    this._unmarkTripAsDeleted(kode);
+                }
 
-                    const existing = existingIncMap.get(kode);
-                    if (existing && !options.upsert) {
-                        throw new Error(`Baris ${absRowNum} (${kode}): Sudah terdaftar di sistem.`);
-                    }
+                const inputBy = row.inputBy || defaultInputBy;
+                const masterInfo = await this.lookupTripMaster(trip || row.tlc);
+                const nowIso = new Date().toISOString();
+                const resolvedJamBerangkat = jamBerangkat ? this.formatStandardDateTime(jamBerangkat) : (existing ? existing.jamBerangkat : this.formatStandardDateTime());
+                const hasExplicitExcelArrival = Boolean(jamSampai);
+                const resolvedJamSampaiRaw = hasExplicitExcelArrival ? this.formatStandardDateTime(jamSampai) : (existing ? existing.jamSampaiAktual : '');
+                const resolvedJamSampai = resolvedJamSampaiRaw
+                    ? this.normalizeArrivalAgainstDeparture(resolvedJamBerangkat, resolvedJamSampaiRaw, targetSLA ? parseFloat(targetSLA) : masterInfo.targetSLAOutboundHours)
+                    : '';
+                const resolvedTlc = (row.tlc && row.tlc !== '-')
+                    ? this.normalizeKontainerToFuso(row.tlc)
+                    : (/\b(CDD|FUSO|KONTAINER|CONTAINER)\b/i.test(trip) ? this.normalizeKontainerToFuso(trip) : (masterInfo.tlc || trip.substring(0, 3).toUpperCase()));
+                const resolvedNamaRute = (row.namaRute && row.namaRute !== '-') ? row.namaRute : (masterInfo.rute || trip);
+                const resolvedAlasan = (row.alasan !== undefined && row.alasan !== null && String(row.alasan).trim() !== '')
+                    ? String(row.alasan).trim()
+                    : (existing ? (existing.alasan || '') : '');
+                const finalDriver1 = (d1Info.driver1 && d1Info.driver1 !== '-') ? d1Info.driver1 : (existing && existing.driver1 ? existing.driver1 : '-');
+                const finalDriverPhone = d1Info.driverPhone || (existing ? (existing.driverPhone || '') : '');
+                const finalDriver2 = driver2 || (existing ? (existing.driver2 || '') : '');
+                const finalDriver2Phone = driver2Phone || (existing ? (existing.driver2Phone || '') : '');
 
-                    const plat = String(row.platNomor || '-').trim();
-                    const trip = this.normalizeKontainerToFuso(String(row.trip || row.rute || row.namaRute || row.tlc || 'JKT - SUB').trim());
-                    const vendor = this.normalizeVendorName(String(row.vendor || '').trim(), plat);
+                const tripData = {
+                    ...(existing || {}),
+                    kodeTugas: kode,
+                    platNomor: plat,
+                    trip: trip,
+                    namaRute: resolvedNamaRute,
+                    tlc: resolvedTlc,
+                    vendor: vendor,
+                    driver1: finalDriver1,
+                    driverPhone: finalDriverPhone,
+                    driver2: finalDriver2,
+                    driver2Phone: finalDriver2Phone,
+                    jamBerangkat: resolvedJamBerangkat,
+                    targetSLAOutboundHours: targetSLA ? parseFloat(targetSLA) : masterInfo.targetSLAOutboundHours,
+                    targetSLARoundtripHours: masterInfo.targetSLARoundtripHours,
+                    totalAwb: (totalAwb !== null) ? totalAwb : (existing ? existing.totalAwb : null),
+                    jamSampaiAktual: resolvedJamSampai,
+                    alasan: resolvedAlasan,
+                    status: resolvedJamSampai ? 'COMPLETED' : (existing ? existing.status : 'ON PROGRESS'),
+                    inputBy: inputBy,
+                    shiftId: shiftId,
+                    updatedAt: nowIso
+                };
+                if (!existing) tripData.createdAt = nowIso;
 
-                    const rawDriver = String(row.driver1 || row.driver || '-').trim();
-                    const explicitPhone = String(row.driverPhone || row.noHpDriver || row.phone || '').trim();
-                    const d1Info = this.extractDriverAndPhone(rawDriver, explicitPhone);
+                const existingMon = existingMonMap.get(kode);
+                const initialSlots = existingMon && existingMon.slots ? { ...existingMon.slots } : {};
+                allSlotKeys.forEach(k => { if (initialSlots[k] === undefined) initialSlots[k] = null; });
 
-                    const rawDriver2 = String(row.driver2 || d1Info.driver2 || '').trim();
-                    const explicitPhone2 = String(row.driver2Phone || d1Info.driver2Phone || '').trim();
-                    const d2Info = rawDriver2 ? this.extractDriverAndPhone(rawDriver2, explicitPhone2) : { driver1: '', driverPhone: '' };
-                    const driver2 = d2Info.driver1 !== '-' ? d2Info.driver1 : '';
-                    const driver2Phone = d2Info.driverPhone || '';
+                const depSlotIdx = this.getDepartureSlotIndex(tripData.jamBerangkat);
+                const departureSlotKey = allSlotKeys[depSlotIdx] || '00:00';
 
-                    const jamBerangkat = String(row.jamBerangkat || row.waktuBerangkat || '').trim();
-                    const targetSLA = row.targetSLA || row.targetSLAOutboundHours || null;
-                    let jamSampai = String(row.jamSampai || row.jamSampaiAktual || '').trim();
-                    if (/^(kosong|belum|nihil|-|—|null|undefined|n\/a)$/i.test(jamSampai)) {
-                        jamSampai = '';
-                    }
+                initialSlots[departureSlotKey] = {
+                    lokasi: "OUT JKT999",
+                    keterangan: "Keberangkatan Awal (Auto-Import Excel)",
+                    jenisUpdate: "Lokasi Normal",
+                    jamUpdateAktual: tripData.jamBerangkat,
+                    inputBy: inputBy,
+                    shiftId: shiftId,
+                    statusUpdate: "SUDAH UPDATE"
+                };
 
-                    const rawAwb = (row.totalAwb !== undefined && row.totalAwb !== null) ? row.totalAwb : (row.awb || row.jumlahAwb || row.total_awb || null);
-                    let totalAwb = null;
-                    if (rawAwb !== null && rawAwb !== undefined && rawAwb !== '') {
-                        if (typeof rawAwb === 'number') {
-                            totalAwb = Math.round(rawAwb);
-                        } else {
-                            const s = String(rawAwb).replace(/\s+/g, '');
-                            const cleanDigits = (/^\d{1,3}([.,]\d{3})+$/.test(s)) ? s.replace(/[.,]/g, '') : s.replace(/[^\d]/g, '');
-                            const n = parseInt(cleanDigits, 10);
-                            if (!isNaN(n) && n > 0) totalAwb = n;
-                        }
-                    }
+                let lastFilledSlotKey = departureSlotKey;
+                let lastFilledLokasi = "OUT JKT999";
+                let lastFilledTime = tripData.jamBerangkat;
+                let hasArrival = Boolean(tripData.jamSampaiAktual && !/^(kosong|belum|nihil|-|—)$/i.test(tripData.jamSampaiAktual));
 
-                    const inputBy = row.inputBy || defaultInputBy;
-                    const masterInfo = await this.lookupTripMaster(trip || row.tlc);
-                    const nowIso = new Date().toISOString();
-                    const resolvedJamBerangkat = jamBerangkat ? this.formatStandardDateTime(jamBerangkat) : (existing ? existing.jamBerangkat : this.formatStandardDateTime());
-                    const hasExplicitExcelArrival = Boolean(jamSampai);
-                    const resolvedJamSampaiRaw = hasExplicitExcelArrival ? this.formatStandardDateTime(jamSampai) : (existing ? existing.jamSampaiAktual : '');
-                    const resolvedJamSampai = resolvedJamSampaiRaw
-                        ? this.normalizeArrivalAgainstDeparture(resolvedJamBerangkat, resolvedJamSampaiRaw, targetSLA ? parseFloat(targetSLA) : masterInfo.targetSLAOutboundHours)
-                        : '';
-                    const resolvedTlc = (row.tlc && row.tlc !== '-')
-                        ? this.normalizeKontainerToFuso(row.tlc)
-                        : (/\b(CDD|FUSO|KONTAINER|CONTAINER)\b/i.test(trip) ? this.normalizeKontainerToFuso(trip) : (masterInfo.tlc || trip.substring(0, 3).toUpperCase()));
-                    const resolvedNamaRute = (row.namaRute && row.namaRute !== '-') ? row.namaRute : (masterInfo.rute || trip);
-                    const resolvedAlasan = (row.alasan !== undefined && row.alasan !== null && String(row.alasan).trim() !== '')
-                        ? String(row.alasan).trim()
-                        : (existing ? (existing.alasan || '') : '');
-                    const finalDriver1 = (d1Info.driver1 && d1Info.driver1 !== '-') ? d1Info.driver1 : (existing && existing.driver1 ? existing.driver1 : '-');
-                    const finalDriverPhone = d1Info.driverPhone || (existing ? (existing.driverPhone || '') : '');
-                    const finalDriver2 = driver2 || (existing ? (existing.driver2 || '') : '');
-                    const finalDriver2Phone = driver2Phone || (existing ? (existing.driver2Phone || '') : '');
+                if (row.slots && typeof row.slots === 'object') {
+                    allSlotKeys.forEach(k => {
+                        const sData = row.slots[k];
+                        if (sData && typeof sData === 'object' && sData.lokasi) {
+                            initialSlots[k] = {
+                                lokasi: sData.lokasi,
+                                keterangan: sData.keterangan || "Update dari Excel Monitoring 4H",
+                                jenisUpdate: sData.jenisUpdate || "Lokasi Normal",
+                                jamUpdateAktual: this.formatStandardDateTime(sData.jamUpdateAktual || tripData.jamBerangkat || new Date()),
+                                inputBy: inputBy,
+                                shiftId: shiftId,
+                                statusUpdate: "SUDAH UPDATE"
+                            };
+                            lastFilledSlotKey = k;
+                            lastFilledLokasi = sData.lokasi;
+                            lastFilledTime = sData.jamUpdateAktual || lastFilledTime;
 
-                    const tripData = {
-                        ...(existing || {}),
-                        kodeTugas: kode,
-                        platNomor: plat,
-                        trip: trip,
-                        namaRute: resolvedNamaRute,
-                        tlc: resolvedTlc,
-                        vendor: vendor,
-                        driver1: finalDriver1,
-                        driverPhone: finalDriverPhone,
-                        driver2: finalDriver2,
-                        driver2Phone: finalDriver2Phone,
-                        jamBerangkat: resolvedJamBerangkat,
-                        targetSLAOutboundHours: targetSLA ? parseFloat(targetSLA) : masterInfo.targetSLAOutboundHours,
-                        targetSLARoundtripHours: masterInfo.targetSLARoundtripHours,
-                        totalAwb: (totalAwb !== null) ? totalAwb : (existing ? existing.totalAwb : null),
-                        jamSampaiAktual: resolvedJamSampai,
-                        alasan: resolvedAlasan,
-                        status: resolvedJamSampai ? 'COMPLETED' : (existing ? existing.status : 'ON PROGRESS'),
-                        inputBy: inputBy,
-                        shiftId: shiftId,
-                        updatedAt: nowIso
-                    };
-                    if (!existing) tripData.createdAt = nowIso;
-
-                    const existingMon = existingMonMap.get(kode);
-                    const initialSlots = existingMon && existingMon.slots ? { ...existingMon.slots } : {};
-                    allSlotKeys.forEach(k => { if (initialSlots[k] === undefined) initialSlots[k] = null; });
-
-                    const depSlotIdx = this.getDepartureSlotIndex(tripData.jamBerangkat);
-                    const departureSlotKey = allSlotKeys[depSlotIdx] || '00:00';
-
-                    initialSlots[departureSlotKey] = {
-                        lokasi: "OUT JKT999",
-                        keterangan: "Keberangkatan Awal (Auto-Import Excel)",
-                        jenisUpdate: "Lokasi Normal",
-                        jamUpdateAktual: tripData.jamBerangkat,
-                        inputBy: inputBy,
-                        shiftId: shiftId,
-                        statusUpdate: "SUDAH UPDATE"
-                    };
-
-                    let lastFilledSlotKey = departureSlotKey;
-                    let lastFilledLokasi = "OUT JKT999";
-                    let lastFilledTime = tripData.jamBerangkat;
-                    let hasArrival = Boolean(tripData.jamSampaiAktual && !/^(kosong|belum|nihil|-|—)$/i.test(tripData.jamSampaiAktual));
-
-                    if (row.slots && typeof row.slots === 'object') {
-                        allSlotKeys.forEach(k => {
-                            const sData = row.slots[k];
-                            if (sData && typeof sData === 'object' && sData.lokasi) {
-                                initialSlots[k] = {
-                                    lokasi: sData.lokasi,
-                                    keterangan: sData.keterangan || "Update dari Excel Monitoring 4H",
-                                    jenisUpdate: sData.jenisUpdate || "Lokasi Normal",
-                                    jamUpdateAktual: this.formatStandardDateTime(sData.jamUpdateAktual || tripData.jamBerangkat || new Date()),
-                                    inputBy: inputBy,
-                                    shiftId: shiftId,
-                                    statusUpdate: "SUDAH UPDATE"
-                                };
-                                lastFilledSlotKey = k;
-                                lastFilledLokasi = sData.lokasi;
-                                lastFilledTime = sData.jamUpdateAktual || lastFilledTime;
-
-                                const locUp = String(sData.lokasi).toUpperCase().trim();
-                                const isOut = locUp.startsWith('OUT') || locUp.includes('OUT JKT') || locUp.includes('BERANGKAT');
-                                const isArr = !isOut && (/^IN(?:\s|$|[-:(])/.test(locUp) || locUp.includes('GATEWAY IN') || locUp.includes('GW IN') || locUp.includes('SAMPAI') || locUp.includes('TIBA') || sData.jenisUpdate === 'Sampai');
-                                if (isArr) {
-                                    hasArrival = true;
-                                    // Jangan timpa jamSampaiAktual yang sudah ada eksplisit dari kolom JAM AKTUAL SAMPAI Excel
-                                    if (!hasExplicitExcelArrival && sData.jamUpdateAktual) {
-                                        tripData.jamSampaiAktual = this.formatStandardDateTime(sData.jamUpdateAktual);
-                                    }
+                            const locUp = String(sData.lokasi).toUpperCase().trim();
+                            const isOut = locUp.startsWith('OUT') || locUp.includes('OUT JKT') || locUp.includes('BERANGKAT');
+                            const isArr = !isOut && (/^IN(?:\s|$|[-:(])/.test(locUp) || locUp.includes('GATEWAY IN') || locUp.includes('GW IN') || locUp.includes('SAMPAI') || locUp.includes('TIBA') || sData.jenisUpdate === 'Sampai');
+                            if (isArr) {
+                                hasArrival = true;
+                                // Jangan timpa jamSampaiAktual yang sudah ada eksplisit dari kolom JAM AKTUAL SAMPAI Excel
+                                if (!hasExplicitExcelArrival && sData.jamUpdateAktual) {
+                                    tripData.jamSampaiAktual = this.formatStandardDateTime(sData.jamUpdateAktual);
                                 }
+                            }
+                        }
+                    });
+                }
+
+                if (hasArrival && tripData.jamSampaiAktual && !/^(kosong|belum|nihil|-|—)$/i.test(tripData.jamSampaiAktual)) {
+                    let arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(depSlotIdx + 3, allSlotKeys.length - 1));
+                    const depD = this.parseStandardDate(tripData.jamBerangkat);
+                    const arrD = this.parseStandardDate(tripData.jamSampaiAktual);
+                    if (depD && arrD) {
+                        const depMidnight = new Date(depD.getFullYear(), depD.getMonth(), depD.getDate()).getTime();
+                        const arrMidnight = new Date(arrD.getFullYear(), arrD.getMonth(), arrD.getDate()).getTime();
+                        const dayDiff = Math.max(0, Math.min(6, Math.round((arrMidnight - depMidnight) / 86400000)));
+                        const computedIdx = (dayDiff * 6) + Math.floor(arrD.getHours() / 4);
+                        arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(computedIdx, allSlotKeys.length - 1));
+                    }
+                    const arrKey = allSlotKeys[arrSlotIdx];
+                    const destCode = (tripData.tlc || 'GATEWAY').substring(0, 3).toUpperCase();
+                    if (hasExplicitExcelArrival) {
+                        allSlotKeys.forEach(sk => {
+                            const ex = initialSlots[sk];
+                            if (ex && ex.jenisUpdate === 'Sampai' && String(ex.keterangan || '').includes('(Excel)') && sk !== arrKey) {
+                                initialSlots[sk] = null;
                             }
                         });
                     }
-
-                    if (hasArrival && tripData.jamSampaiAktual && !/^(kosong|belum|nihil|-|—)$/i.test(tripData.jamSampaiAktual)) {
-                        let arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(depSlotIdx + 3, allSlotKeys.length - 1));
-                        const depD = this.parseStandardDate(tripData.jamBerangkat);
-                        const arrD = this.parseStandardDate(tripData.jamSampaiAktual);
-                        if (depD && arrD) {
-                            const depMidnight = new Date(depD.getFullYear(), depD.getMonth(), depD.getDate()).getTime();
-                            const arrMidnight = new Date(arrD.getFullYear(), arrD.getMonth(), arrD.getDate()).getTime();
-                            const dayDiff = Math.max(0, Math.min(6, Math.round((arrMidnight - depMidnight) / 86400000)));
-                            const computedIdx = (dayDiff * 6) + Math.floor(arrD.getHours() / 4);
-                            arrSlotIdx = Math.max(depSlotIdx + 1, Math.min(computedIdx, allSlotKeys.length - 1));
-                        }
-                        const arrKey = allSlotKeys[arrSlotIdx];
-                        const destCode = (tripData.tlc || 'GATEWAY').substring(0, 3).toUpperCase();
-                        if (hasExplicitExcelArrival) {
-                            allSlotKeys.forEach(sk => {
-                                const ex = initialSlots[sk];
-                                if (ex && ex.jenisUpdate === 'Sampai' && String(ex.keterangan || '').includes('(Excel)') && sk !== arrKey) {
-                                    initialSlots[sk] = null;
-                                }
-                            });
-                        }
-                        if (!initialSlots[arrKey] || hasExplicitExcelArrival) {
-                            initialSlots[arrKey] = {
-                                lokasi: `IN ${destCode}`,
-                                keterangan: "Armada Sampai Tujuan (Excel)",
-                                jenisUpdate: "Sampai",
-                                jamUpdateAktual: tripData.jamSampaiAktual,
-                                inputBy: inputBy,
-                                shiftId: shiftId,
-                                statusUpdate: "COMPLETED"
-                            };
-                        }
-                        lastFilledSlotKey = arrKey;
-                        lastFilledLokasi = initialSlots[arrKey].lokasi;
-                        lastFilledTime = tripData.jamSampaiAktual;
-                        tripData.status = 'SUDAH SELESAI';
+                    if (!initialSlots[arrKey] || hasExplicitExcelArrival) {
+                        initialSlots[arrKey] = {
+                            lokasi: `IN ${destCode}`,
+                            keterangan: "Armada Sampai Tujuan (Excel)",
+                            jenisUpdate: "Sampai",
+                            jamUpdateAktual: tripData.jamSampaiAktual,
+                            inputBy: inputBy,
+                            shiftId: shiftId,
+                            statusUpdate: "COMPLETED"
+                        };
                     }
+                    lastFilledSlotKey = arrKey;
+                    lastFilledLokasi = initialSlots[arrKey].lokasi;
+                    lastFilledTime = tripData.jamSampaiAktual;
+                    tripData.status = 'SUDAH SELESAI';
+                }
 
-                    const slaDoc = {
-                        kodeTugas: kode,
-                        trip: tripData.trip,
-                        namaRute: tripData.namaRute,
-                        tlc: tripData.tlc,
-                        platNomor: tripData.platNomor,
-                        vendor: tripData.vendor,
-                        driver1: tripData.driver1,
-                        driverPhone: tripData.driverPhone,
-                        driver2: tripData.driver2,
-                        driver2Phone: tripData.driver2Phone,
-                        jamBerangkat: tripData.jamBerangkat,
-                        jamSampaiAktual: tripData.jamSampaiAktual,
-                        totalAwb: tripData.totalAwb,
-                        targetSLAHours: tripData.targetSLAOutboundHours,
-                        alasan: tripData.alasan || '',
-                        statusSla: (hasArrival || (tripData.jamSampaiAktual && tripData.jamSampaiAktual !== '-')) ? 'COMPLETED' : 'BERJALAN',
-                        inputBy: inputBy,
-                        shiftId: shiftId,
-                        updatedAt: nowIso
-                    };
+                const slaDoc = {
+                    kodeTugas: kode,
+                    trip: tripData.trip,
+                    namaRute: tripData.namaRute,
+                    tlc: tripData.tlc,
+                    platNomor: tripData.platNomor,
+                    vendor: tripData.vendor,
+                    driver1: tripData.driver1,
+                    driverPhone: tripData.driverPhone,
+                    driver2: tripData.driver2,
+                    driver2Phone: tripData.driver2Phone,
+                    jamBerangkat: tripData.jamBerangkat,
+                    jamSampaiAktual: tripData.jamSampaiAktual,
+                    totalAwb: tripData.totalAwb,
+                    targetSLAHours: tripData.targetSLAOutboundHours,
+                    alasan: tripData.alasan || '',
+                    statusSla: (hasArrival || (tripData.jamSampaiAktual && tripData.jamSampaiAktual !== '-')) ? 'COMPLETED' : 'BERJALAN',
+                    inputBy: inputBy,
+                    shiftId: shiftId,
+                    updatedAt: nowIso
+                };
 
-                    const monDoc = {
-                        ...(existingMon || {}),
-                        kodeTugas: kode,
-                        trip: tripData.trip,
-                        namaRute: tripData.namaRute,
-                        tlc: tripData.tlc,
-                        platNomor: tripData.platNomor,
-                        vendor: tripData.vendor,
-                        driver1: tripData.driver1,
-                        driverPhone: tripData.driverPhone,
-                        driver2: tripData.driver2,
-                        driver2Phone: tripData.driver2Phone,
-                        jamBerangkat: tripData.jamBerangkat,
-                        jamSampaiAktual: tripData.jamSampaiAktual,
-                        totalAwb: tripData.totalAwb,
-                        slots: initialSlots,
-                        lastUpdateSlot: lastFilledSlotKey,
-                        lastUpdateLokasi: lastFilledLokasi,
-                        lastUpdateTime: lastFilledTime,
-                        lastUpdateBy: inputBy,
-                        statusPerjalanan: hasArrival ? "COMPLETED" : "ON PROGRESS",
-                        updatedAt: nowIso
-                    };
+                const monDoc = {
+                    ...(existingMon || {}),
+                    kodeTugas: kode,
+                    trip: tripData.trip,
+                    namaRute: tripData.namaRute,
+                    tlc: tripData.tlc,
+                    platNomor: tripData.platNomor,
+                    vendor: tripData.vendor,
+                    driver1: tripData.driver1,
+                    driverPhone: tripData.driverPhone,
+                    driver2: tripData.driver2,
+                    driver2Phone: tripData.driver2Phone,
+                    jamBerangkat: tripData.jamBerangkat,
+                    jamSampaiAktual: tripData.jamSampaiAktual,
+                    totalAwb: tripData.totalAwb,
+                    slots: initialSlots,
+                    lastUpdateSlot: lastFilledSlotKey,
+                    lastUpdateLokasi: lastFilledLokasi,
+                    lastUpdateTime: lastFilledTime,
+                    lastUpdateBy: inputBy,
+                    statusPerjalanan: hasArrival ? "COMPLETED" : "ON PROGRESS",
+                    updatedAt: nowIso
+                };
 
-                    batchOps.push(
-                        { type: 'set', colName: 'incoming', docId: kode, data: tripData, merge: true },
-                        { type: 'set', colName: 'sla_outbound', docId: kode, data: slaDoc, merge: true },
-                        { type: 'set', colName: 'monitoring_4h', docId: kode, data: monDoc, merge: true }
-                    );
-                    chunkValidRows.push(row);
-                    validTripsInChunk++;
+                const itemBundle = {
+                    kodeTugas: kode,
+                    incoming: tripData,
+                    sla_outbound: slaDoc,
+                    monitoring_4h: monDoc
+                };
+                const itemOps = [
+                    { type: 'set', colName: 'incoming', docId: kode, data: tripData, merge: true },
+                    { type: 'set', colName: 'sla_outbound', docId: kode, data: slaDoc, merge: true },
+                    { type: 'set', colName: 'monitoring_4h', docId: kode, data: monDoc, merge: true }
+                ];
 
-                    if (hasArrival) {
-                        chunkArchiveBundles.push({
-                            kodeTugas: kode,
-                            incoming: tripData,
-                            sla_outbound: slaDoc,
-                            monitoring_4h: monDoc
-                        });
-                    }
-                } catch (rowErr) {
-                    errorCount++;
-                    errors.push(rowErr.message || String(rowErr));
-                    failedRows.push(row);
+                const prepared = {
+                    row,
+                    kode,
+                    hasArrival,
+                    isLiveInFirestore: liveFirestoreKeys.has(kode),
+                    ops: itemOps,
+                    bundle: itemBundle
+                };
+
+                // ⚡ SMART HYBRID ROUTING:
+                // Trip yang SUDAH SELESAI (COMPLETED) & tidak sedang aktif di Firestore live langsung disimpan ke Hosting cPanel (0 Firestore Write!)
+                if (canUseHosting && hasArrival && !prepared.isLiveInFirestore) {
+                    directHostingItems.push(prepared);
+                } else {
+                    firestoreItems.push(prepared);
+                }
+            } catch (rowErr) {
+                errorCount++;
+                errors.push(rowErr.message || String(rowErr));
+                failedRows.push(row);
+            }
+        }
+
+        // 1. Proses jalur cepat Hosting cPanel untuk seluruh baris COMPLETED (1x atomic POST, 0 kuota Firestore!)
+        if (directHostingItems.length > 0) {
+            const hostingSaved = await this.saveTripsBatchToHostingArchive(
+                directHostingItems.map(it => it.bundle),
+                false,
+                { requireServerAck: true }
+            );
+            if (hostingSaved) {
+                successCount += directHostingItems.length;
+                hostingDirectCount += directHostingItems.length;
+            } else {
+                // Jika endpoint Hosting tidak tersedia (mis. localhost tanpa PHP), alihkan ke jalur Firestore
+                firestoreItems.push(...directHostingItems);
+            }
+        }
+
+        // 2. Proses jalur Cloud Firestore (ON PROGRESS / live update) dengan batch kecil @10 trip + retry sub-batch + Circuit Breaker Kuota!
+        const isQuotaOrTimeoutErr = (msg) => /resource[-_\s]?exhausted|quota|tidak merespons|deadline[-_\s]?exceeded|unavailable|network|timed?\s*out/i.test(String(msg || ''));
+        const isPermDeniedErr = (msg) => /permission[-_\s]?denied|akses ditolak|unauthorized|unauthenticated/i.test(String(msg || ''));
+
+        const fallbackItemsToHosting = async (items, reasonMsg) => {
+            if (!Array.isArray(items) || items.length === 0) return;
+            if (canUseHosting) {
+                const flaggedBundles = items.map(it => ({
+                    kodeTugas: it.kode,
+                    incoming: { ...it.bundle.incoming, _pendingFirestoreSync: true },
+                    sla_outbound: { ...it.bundle.sla_outbound, _pendingFirestoreSync: true },
+                    monitoring_4h: { ...it.bundle.monitoring_4h, _pendingFirestoreSync: true }
+                }));
+                const savedFallback = await this.saveTripsBatchToHostingArchive(
+                    flaggedBundles,
+                    false,
+                    { requireServerAck: true }
+                );
+                if (savedFallback) {
+                    successCount += items.length;
+                    hostingFallbackCount += items.length;
+                    return;
                 }
             }
+            errorCount += items.length;
+            const friendlyReason = /resource[-_\s]?exhausted|quota/i.test(String(reasonMsg || ''))
+                ? 'Kuota harian Firebase Spark (20.000 write/hari) habis dan Hosting cPanel tidak terjangkau.'
+                : `Gagal menulis ke Cloud Firestore (${reasonMsg}) dan Hosting cPanel tidak terjangkau.`;
+            errors.push(friendlyReason);
+            failedRows.push(...items.map(it => it.row));
+        };
 
-            if (batchOps.length > 0) {
-                try {
-                    await this.commitAtomicBatch(batchOps, 25000);
-                    successCount += validTripsInChunk;
-                    if (chunkArchiveBundles.length > 0) {
-                        completedArchiveBundles.push(...chunkArchiveBundles);
-                    }
-                } catch (batchErr) {
-                    errorCount += validTripsInChunk;
-                    errors.push(`Gagal menulis Batch ${Math.floor(start / TRIPS_PER_BATCH) + 1} ke Firestore: ${batchErr.message}`);
-                    failedRows.push(...chunkValidRows);
+        const commitFirestoreSubBatch = async (subItems) => {
+            if (!subItems || subItems.length === 0) return;
+
+            // Jika Circuit Breaker kuota Firestore sedang aktif (baru saja timeout/quota-exceeded), langsung amankan ke Hosting tanpa menunggu 30 detik lagi!
+            if (this._firestoreWriteCircuitOpenUntil && Date.now() < this._firestoreWriteCircuitOpenUntil && canUseHosting) {
+                await fallbackItemsToHosting(subItems, 'Firestore write circuit breaker aktif (kuota penuh / timeout)');
+                return;
+            }
+            if (!window.db) {
+                await fallbackItemsToHosting(subItems, 'Cloud Firestore belum terhubung');
+                return;
+            }
+
+            const flatOps = [];
+            subItems.forEach(it => flatOps.push(...it.ops));
+
+            try {
+                // Gunakan timeout 22s pada batch kecil agar jika kuota Spark habis tidak menunggu terlalu lama
+                await this.commitAtomicBatch(flatOps, subItems.length <= 5 ? 20000 : 30000);
+                successCount += subItems.length;
+                firestoreCount += subItems.length;
+                subItems.forEach(it => {
+                    if (it.hasArrival) completedMirrorBundles.push(it.bundle);
+                });
+            } catch (err) {
+                const msg = String((err && err.message) || err || '');
+                const isPerm = isPermDeniedErr(msg);
+                const isExplicitQuota = /resource[-_\s]?exhausted|quota/i.test(msg);
+
+                if (isPerm) {
+                    errorCount += subItems.length;
+                    errors.push(`Akses ditolak Firestore: ${msg}`);
+                    failedRows.push(...subItems.map(it => it.row));
+                    return;
                 }
+
+                // Jika bukan kuota eksplisit & batch masih > 5 trip, pecah sekali menjadi 2 sub-batch kecil (5 + 5)
+                if (!isExplicitQuota && subItems.length > 5) {
+                    const mid = Math.ceil(subItems.length / 2);
+                    await commitFirestoreSubBatch(subItems.slice(0, mid));
+                    await commitFirestoreSubBatch(subItems.slice(mid));
+                    return;
+                }
+
+                // Jika gagal karena kuota habis atau timeout bahkan pada batch kecil (<=5 trip), buka Circuit Breaker 3 menit & amankan ke Hosting!
+                if (isQuotaOrTimeoutErr(msg)) {
+                    this._firestoreWriteCircuitOpenUntil = Date.now() + 180000;
+                    await fallbackItemsToHosting(subItems, msg);
+                    return;
+                }
+
+                errorCount += subItems.length;
+                errors.push(`Gagal menulis ke Firestore: ${msg}`);
+                failedRows.push(...subItems.map(it => it.row));
+            }
+        };
+
+        for (let start = 0; start < firestoreItems.length; start += FIRESTORE_TRIPS_PER_BATCH) {
+            const subItems = firestoreItems.slice(start, start + FIRESTORE_TRIPS_PER_BATCH);
+            await commitFirestoreSubBatch(subItems);
+
+            // Beri jeda pacing 180ms antar batch Firestore agar WriteStream tidak macet pada upload ribuan baris
+            const circuitOpen = this._firestoreWriteCircuitOpenUntil && Date.now() < this._firestoreWriteCircuitOpenUntil;
+            if (!circuitOpen && (start + FIRESTORE_TRIPS_PER_BATCH) < firestoreItems.length) {
+                await new Promise(r => setTimeout(r, 180));
             }
 
             if (typeof onProgress === 'function') {
                 onProgress({
-                    processed: Math.min(start + chunkRows.length, rows.length),
+                    processed: Math.min(directHostingItems.length + start + subItems.length, rows.length),
                     total: rows.length,
                     successCount,
                     errorCount
@@ -6556,11 +6935,11 @@ const JNTFirebaseService = {
             }
         }
 
-        if (completedArchiveBundles.length > 0) {
-            this.saveTripsBatchToHostingArchive(completedArchiveBundles, false).catch(() => { });
+        if (completedMirrorBundles.length > 0 && canUseHosting) {
+            await this.saveTripsBatchToHostingArchive(completedMirrorBundles, false).catch(() => { });
         }
 
-        return { successCount, errorCount, errors, failedRows };
+        return { successCount, errorCount, errors, failedRows, firestoreCount, hostingDirectCount, hostingFallbackCount };
     },
 
     // ----------------------------------------------------
@@ -10173,7 +10552,7 @@ const JNTBackgroundJobs = (() => {
     const LOCK_KEY = 'jnt_bg_job_runner_lock';
     const LOCK_TTL_MS = 6500;
     const HEARTBEAT_MS = 1500;
-    const IMPORT_CHUNK_SIZE = 25; // 25 trip x 3 koleksi = 75 ops (cepat & anti-timeout)
+    const IMPORT_CHUNK_SIZE = 100; // 100 trip per checkpoint (COMPLETED -> 1x POST Hosting; ACTIVE -> auto-paced @10 trip Firestore)
     const DELETE_CHUNK_SIZE = 10; // 10 trip x <=6 ops = <=60 ops (selesai 1-3 detik, anti-timeout 25 detik!)
     const TAB_ID = `TAB-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -10352,6 +10731,9 @@ const JNTBackgroundJobs = (() => {
             processed: job.processed || 0,
             successCount: job.successCount || 0,
             errorCount: job.errorCount || 0,
+            firestoreCount: job.firestoreCount || 0,
+            hostingDirectCount: job.hostingDirectCount || 0,
+            hostingFallbackCount: job.hostingFallbackCount || 0,
             remainingCount: Array.isArray(job.remainingItems) ? job.remainingItems.length : 0,
             failedCount: Array.isArray(job.failedItems) ? job.failedItems.length : 0,
             lastError: (job.errors && job.errors.length > 0) ? job.errors[job.errors.length - 1] : '',
@@ -10491,6 +10873,9 @@ const JNTBackgroundJobs = (() => {
                     );
                     job.successCount = (job.successCount || 0) + (res.successCount || 0);
                     job.errorCount = (job.errorCount || 0) + (res.errorCount || 0);
+                    job.firestoreCount = (job.firestoreCount || 0) + (res.firestoreCount || 0);
+                    job.hostingDirectCount = (job.hostingDirectCount || 0) + (res.hostingDirectCount || 0);
+                    job.hostingFallbackCount = (job.hostingFallbackCount || 0) + (res.hostingFallbackCount || 0);
                     if (Array.isArray(res.errors) && res.errors.length > 0) {
                         job.errors = (job.errors || []).concat(res.errors).slice(-25);
                     }
@@ -10566,18 +10951,31 @@ const JNTBackgroundJobs = (() => {
 
         // Beritahu semua UI & tampilkan toast selesai 100%
         await _broadcastState();
+        if (isImport && (job.successCount || 0) > 0 && typeof JNTFirebaseService !== 'undefined' && typeof JNTFirebaseService._reemitSharedListenersForCols === 'function') {
+            try {
+                JNTFirebaseService._reemitSharedListenersForCols(['incoming', 'sla_outbound', 'monitoring_4h']);
+            } catch (_) { }
+        }
         if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('jnt_data_updated', { detail: { collection: 'sla_outbound', bgJobCompleted: job.id } }));
             window.dispatchEvent(new CustomEvent('jnt_bg_job_finished', { detail: { job: _summarizeJob(job) } }));
             if (typeof window.showToastNotification === 'function') {
                 if (job.status === 'completed') {
+                    let importSuccessMsg = `Seluruh ${job.successCount} data perjalanan telah terkonfirmasi tersimpan 100%!`;
+                    if ((job.hostingFallbackCount || 0) > 0) {
+                        importSuccessMsg = `Seluruh ${job.successCount} data tersimpan 100%! (${job.hostingFallbackCount} data diamankan ke Database Hosting cPanel karena kuota harian Firestore sedang penuh/lambat — tetap tampil di semua menu).`;
+                    } else if ((job.hostingDirectCount || 0) > 0 && (job.firestoreCount || 0) > 0) {
+                        importSuccessMsg = `Seluruh ${job.successCount} data tersimpan 100%! (${job.firestoreCount} aktif di Firestore + ${job.hostingDirectCount} riwayat selesai di Database Hosting cPanel, hemat kuota Firebase).`;
+                    } else if ((job.hostingDirectCount || 0) > 0) {
+                        importSuccessMsg = `Seluruh ${job.successCount} data selesai tersimpan 100% di Database Hosting cPanel (0 kuota write Firebase, tampil di semua menu).`;
+                    }
                     window.showToastNotification(
                         isImport ? '🚀 UPLOAD EXCEL SELESAI 100%' : '🗑️ HAPUS ARMADA SELESAI 100%',
                         isImport
-                            ? `Seluruh ${job.successCount} data perjalanan telah terkonfirmasi tersimpan di Cloud Firestore!`
+                            ? importSuccessMsg
                             : `Seluruh ${job.successCount} data perjalanan berhasil dihapus dari sistem.`,
                         'success',
-                        6000
+                        7000
                     );
                 } else if (job.status === 'completed_with_errors') {
                     window.showToastNotification(

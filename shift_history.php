@@ -19,6 +19,8 @@ jnt_ensure_htaccess_block($logsDir, true);
 $shiftFile = $logsDir . 'shift_history.json';
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    jnt_handle_file_etag($shiftFile, 'shifts');
+    jnt_enable_gzip_output();
     $shifts = [];
     if (file_exists($shiftFile)) {
         $raw = @file_get_contents($shiftFile);

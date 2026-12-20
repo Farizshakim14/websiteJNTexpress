@@ -272,44 +272,131 @@ const SLACountdownEngine = {
     },
 
     /**
-     * Executed every 1000ms tick. Iterates through all registered UI nodes or dynamic SLA elements.
+     * Fast cached state calculation for declarative row nodes (0 regex & 0 Date alloc per second!)
+     */
+    _getCachedRowMeta(el) {
+        const departure = el.getAttribute('data-sla-departure') || '';
+        const slaHours = el.getAttribute('data-sla-hours') || '';
+        const actualArrival = el.getAttribute('data-sla-arrival') || '';
+        const cacheKey = `${actualArrival}|${slaHours}|${departure}`;
+        if (el._slaMeta && el._slaMeta.key === cacheKey) {
+            return el._slaMeta;
+        }
+        const depDate = this.parseTimestamp(departure);
+        const hours = parseFloat(slaHours);
+        const totalSlaMs = (!isNaN(hours) && hours > 0) ? (hours * 3600000) : 0;
+        const depMs = depDate ? depDate.getTime() : 0;
+        const targetMs = (depMs && totalSlaMs) ? (depMs + totalSlaMs) : 0;
+        const arrDate = actualArrival ? this.parseTimestamp(actualArrival) : null;
+        const arrMs = arrDate ? arrDate.getTime() : 0;
+
+        const meta = {
+            key: cacheKey,
+            departure,
+            slaHours,
+            actualArrival,
+            valid: Boolean(depMs && totalSlaMs),
+            totalSlaMs,
+            targetMs,
+            arrMs,
+            completedRendered: false,
+            countdownEl: null,
+            statusContainer: null,
+            pillEl: null,
+            labelEl: null,
+            lastText: '',
+            lastCountdownClass: '',
+            lastPillClass: '',
+            lastBadgeText: ''
+        };
+        el._slaMeta = meta;
+        return meta;
+    },
+
+    /**
+     * Executed every 1000ms tick. Zero regex / zero querySelector hot-path for 60fps UI even with hundreds of active trucks.
      */
     tick() {
+        const nowMs = Date.now();
+
         // 1. Registered DOM Elements
         if (this.registeredNodes.size > 0) {
             this.registeredNodes.forEach((config, elementId) => {
                 const el = document.getElementById(elementId);
                 if (!el || !document.body.contains(el)) {
-                    // Clean up unmounted elements
                     this.registeredNodes.delete(elementId);
                     return;
                 }
-
                 const state = this.calculateSLAState(config.departure, config.slaHours, config.actualArrival);
                 this.updateElementUI(el, state, config);
             });
         }
 
-        // 2. Dynamic Declarative Elements with data-sla-departure
+        // 2. Dynamic Declarative Elements with data-sla-departure (O(1) cached math + cached child refs)
         const declarativeEls = document.querySelectorAll('[data-sla-departure]');
-        declarativeEls.forEach(el => {
-            const departure = el.getAttribute('data-sla-departure');
-            const slaHours = el.getAttribute('data-sla-hours');
-            const actualArrival = el.getAttribute('data-sla-arrival');
-            const doneCacheKey = `${actualArrival || ''}|${slaHours || ''}|${departure || ''}`;
+        for (let i = 0; i < declarativeEls.length; i++) {
+            const el = declarativeEls[i];
+            const meta = this._getCachedRowMeta(el);
 
-            if (actualArrival && actualArrival !== '-' && el.getAttribute('data-sla-done-rendered') === doneCacheKey) {
-                return;
+            if (meta.completedRendered) continue;
+
+            if (!meta.valid) {
+                this.updateDeclarativeElementUI(el, {
+                    status: 'ON_PROGRESS', statusCode: 'ON_PROGRESS',
+                    badgeText: 'ON PROGRESS', badgeClass: 'transit',
+                    remainingFormatted: '--:--:--', isOverdue: false, isCompleted: false
+                }, meta);
+                meta.completedRendered = true;
+                continue;
             }
 
-            const state = this.calculateSLAState(departure, slaHours, actualArrival);
-            this.updateDeclarativeElementUI(el, state);
-            if (state.isCompleted && actualArrival) {
-                el.setAttribute('data-sla-done-rendered', doneCacheKey);
-            } else {
-                el.removeAttribute('data-sla-done-rendered');
+            if (meta.arrMs) {
+                const isLate = (meta.arrMs - meta.targetMs) > 0;
+                this.updateDeclarativeElementUI(el, {
+                    status: 'COMPLETED',
+                    statusCode: isLate ? 'COMPLETED_LATE' : 'COMPLETED_ON_TIME',
+                    badgeText: isLate ? 'LATE' : 'ON TIME',
+                    badgeClass: isLate ? 'red' : 'green',
+                    remainingFormatted: 'COMPLETED',
+                    isOverdue: isLate,
+                    isCompleted: true
+                }, meta);
+                meta.completedRendered = true;
+                el.setAttribute('data-sla-done-rendered', meta.key);
+                continue;
             }
-        });
+
+            // Pure numeric subtraction (0 allocations!)
+            const remainingMs = meta.targetMs - nowMs;
+            const remainingRatio = remainingMs / meta.totalSlaMs;
+            let badgeText = 'ON TRACK';
+            let badgeClass = 'green';
+            let isOverdue = false;
+
+            if (remainingMs <= 0) {
+                badgeText = 'LATE';
+                badgeClass = 'red';
+                isOverdue = true;
+            } else if (remainingRatio <= SLA_THRESHOLDS.CRITICAL_RATIO) {
+                badgeText = 'CRITICAL';
+                badgeClass = 'orange';
+            } else if (remainingRatio <= SLA_THRESHOLDS.NEAR_LATE_RATIO) {
+                badgeText = 'NEAR LATE';
+                badgeClass = 'yellow';
+            }
+
+            const remainingFormatted = isOverdue
+                ? `OVERDUE ${this.formatMsDuration(-remainingMs)}`
+                : this.formatMsDuration(remainingMs);
+
+            this.updateDeclarativeElementUI(el, {
+                badgeText,
+                badgeClass,
+                remainingFormatted,
+                isOverdue,
+                isCompleted: false
+            }, meta);
+        }
     },
 
     /**
@@ -388,30 +475,39 @@ const SLACountdownEngine = {
      * ANTI-FLICKER: Hanya sentuh DOM jika nilai benar-benar berubah.
      * Tidak gunakan innerHTML untuk status pill — update className dan textContent saja.
      */
-    updateDeclarativeElementUI(el, state) {
+    updateDeclarativeElementUI(el, state, meta = null) {
         if (!el) return;
 
-        // ── 1. Countdown timer ───────────────────────────────────────────────
-        const countdownEl = el.querySelector('.sla-live-countdown');
+        // ── 1. Countdown timer (cached DOM ref) ──────────────────────────────
+        let countdownEl = meta ? meta.countdownEl : null;
+        if (!countdownEl || !countdownEl.isConnected) {
+            countdownEl = el.querySelector('.sla-live-countdown');
+            if (meta) meta.countdownEl = countdownEl;
+        }
         if (countdownEl) {
             if (state.isCompleted) {
                 if (countdownEl.style.display !== 'none') countdownEl.style.display = 'none';
             } else {
                 if (countdownEl.style.display === 'none') countdownEl.style.display = '';
-                const newText  = state.remainingFormatted;
+                const newText = state.remainingFormatted;
                 const newClass = 'sla-live-countdown sla-rem-' + state.badgeClass;
-                // Guard: jangan sentuh DOM kalau tidak berubah
-                if (countdownEl.textContent !== newText) {
-                    countdownEl.textContent = newText;
+                if (!meta || meta.lastText !== newText) {
+                    if (countdownEl.textContent !== newText) countdownEl.textContent = newText;
+                    if (meta) meta.lastText = newText;
                 }
-                if (countdownEl.className !== newClass) {
-                    countdownEl.className = newClass;
+                if (!meta || meta.lastCountdownClass !== newClass) {
+                    if (countdownEl.className !== newClass) countdownEl.className = newClass;
+                    if (meta) meta.lastCountdownClass = newClass;
                 }
             }
         }
 
-        // ── 2. Status pill ───────────────────────────────────────────────────
-        const statusContainer = el.querySelector('.sla-live-status') || el.querySelector('.mon-status-group') || el.querySelector('.mon-status-cell');
+        // ── 2. Status pill (cached DOM refs) ─────────────────────────────────
+        let statusContainer = meta ? meta.statusContainer : null;
+        if (!statusContainer || !statusContainer.isConnected) {
+            statusContainer = el.querySelector('.sla-live-status') || el.querySelector('.mon-status-group') || el.querySelector('.mon-status-cell');
+            if (meta) meta.statusContainer = statusContainer;
+        }
         if (statusContainer) {
             if (state.isCompleted) {
                 const isLate = state.isOverdue;
@@ -425,13 +521,19 @@ const SLACountdownEngine = {
                     statusContainer.innerHTML = expectedHtml;
                 }
             } else {
-                // Cari existing pill — jangan recreate jika hanya class/text yang berubah
-                let pill = statusContainer.querySelector('.sla-status-pill');
                 const newPillClass = 'sla-status-pill ' + state.badgeClass;
-                const newBadgeText = state.badgeText; // teks saja, tanpa emoji
+                const newBadgeText = state.badgeText;
+
+                let pill = meta ? meta.pillEl : null;
+                if (!pill || !pill.isConnected) {
+                    pill = statusContainer.querySelector('.sla-status-pill');
+                    if (meta) {
+                        meta.pillEl = pill;
+                        meta.labelEl = pill ? pill.querySelector('.pill-label') : null;
+                    }
+                }
 
                 if (!pill) {
-                    // Buat pill pertama kali (saat row baru muncul)
                     statusContainer.className = 'sla-live-status';
                     pill = document.createElement('span');
                     pill.className = newPillClass;
@@ -446,24 +548,31 @@ const SLACountdownEngine = {
                     pill.appendChild(label);
                     statusContainer.innerHTML = '';
                     statusContainer.appendChild(pill);
-                } else {
-                    // Update class hanya jika beda
-                    if (pill.className !== newPillClass) {
-                        pill.className = newPillClass;
+                    if (meta) {
+                        meta.pillEl = pill;
+                        meta.labelEl = label;
+                        meta.lastPillClass = newPillClass;
+                        meta.lastBadgeText = newBadgeText;
                     }
-                    // Update label teks hanya jika beda
-                    const labelEl = pill.querySelector('.pill-label');
-                    if (labelEl) {
-                        if (labelEl.textContent !== newBadgeText) {
-                            labelEl.textContent = newBadgeText;
+                } else {
+                    if (!meta || meta.lastPillClass !== newPillClass) {
+                        if (pill.className !== newPillClass) pill.className = newPillClass;
+                        if (meta) meta.lastPillClass = newPillClass;
+                    }
+                    let labelEl = meta ? meta.labelEl : pill.querySelector('.pill-label');
+                    if (labelEl && labelEl.isConnected) {
+                        if (!meta || meta.lastBadgeText !== newBadgeText) {
+                            if (labelEl.textContent !== newBadgeText) labelEl.textContent = newBadgeText;
+                            if (meta) meta.lastBadgeText = newBadgeText;
                         }
                     } else {
-                        // Fallback: jika struktur pill lama belum punya .pill-label
                         const newHtml = '<span class="dot">\u25cf</span>\u00a0<span class="pill-label">' + newBadgeText + '</span>';
-                        if (statusContainer.innerHTML.indexOf(newBadgeText) === -1 ||
-                            pill.className !== newPillClass) {
-                            pill.className = newPillClass;
-                            pill.innerHTML = newHtml;
+                        pill.className = newPillClass;
+                        pill.innerHTML = newHtml;
+                        if (meta) {
+                            meta.labelEl = pill.querySelector('.pill-label');
+                            meta.lastPillClass = newPillClass;
+                            meta.lastBadgeText = newBadgeText;
                         }
                     }
                 }
@@ -480,7 +589,10 @@ if (typeof window !== 'undefined') {
         SLACountdownEngine.startGlobalTimer();
     });
     window.addEventListener('jnt_route_sla_updated', () => {
-        document.querySelectorAll('[data-sla-done-rendered]').forEach(el => el.removeAttribute('data-sla-done-rendered'));
+        document.querySelectorAll('[data-sla-departure]').forEach(el => {
+            el.removeAttribute('data-sla-done-rendered');
+            el._slaMeta = null;
+        });
         SLACountdownEngine.tick();
     });
 }

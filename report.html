@@ -1245,12 +1245,20 @@
             const nameEl = document.getElementById('upload-file-name');
             const metaEl = document.getElementById('upload-file-meta');
             const statusBox = document.getElementById('upload-file-status');
+            const sizeKb = (file.size / 1024).toFixed(1);
             if (nameEl) nameEl.textContent = file.name;
-            if (metaEl) metaEl.textContent = `${(file.size / 1024).toFixed(1)} KB • Membaca file...`;
+            if (metaEl) metaEl.textContent = `${sizeKb} KB • Membaca file di background...`;
             if (statusBox) statusBox.classList.remove('hidden');
 
+            // Beri 1 frame ke browser agar UI status langsung tampil sebelum proses baca file dimulai
+            await new Promise(r => setTimeout(r, 20));
+
             try {
-                const rows = await parseExcelOrCsv(file);
+                const rows = await parseExcelOrCsv(file, (statusMsg) => {
+                    if (metaEl && statusMsg) {
+                        metaEl.textContent = `${sizeKb} KB • ${statusMsg}`;
+                    }
+                });
                 if (!rows || rows.length === 0) {
                     alert('File tidak berisi data yang dapat dibaca.');
                     resetExcelUpload();
@@ -1265,105 +1273,258 @@
             }
         }
 
-        // Reader Universal: SheetJS XLSX dengan Multi-Sheet Support & Fallback CSV
-        function parseExcelOrCsv(file) {
+        const _yieldToMainThread = () => new Promise(r => setTimeout(r, 0));
+
+        // Pangkas range !ref worksheet ke baris/kolom aktual yang benar-benar berisi nilai
+        // (Mencegah Excel ghost-rows 1.048.576 baris kosong yang bikin SheetJS freeze / Not Responding!)
+        function clampWorksheetRefToActualData(ws, xlsxLib) {
+            if (!ws || !xlsxLib || !xlsxLib.utils) return;
+            let maxR = -1, maxC = -1, minR = Infinity, minC = Infinity;
+            const keys = Object.keys(ws);
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (k[0] === '!') continue;
+                const cell = ws[k];
+                if (!cell || cell.v === undefined || cell.v === null || cell.v === '') continue;
+                const addr = xlsxLib.utils.decode_cell(k);
+                if (addr.r < minR) minR = addr.r;
+                if (addr.c < minC) minC = addr.c;
+                if (addr.r > maxR) maxR = addr.r;
+                if (addr.c > maxC) maxC = addr.c;
+            }
+            if (maxR >= 0 && maxC >= 0) {
+                ws['!ref'] = xlsxLib.utils.encode_range({
+                    s: { r: Math.min(minR, 0), c: Math.min(minC, 0) },
+                    e: { r: Math.min(maxR, 50000), c: Math.min(maxC, 120) }
+                });
+            }
+        }
+
+        // Decode file XLSX di Web Worker (background CPU thread) agar UI, jam header & browser 0% lag / tidak pernah Not Responding!
+        function decodeXlsxSheetsInWorker(arrayBuffer, onProgress) {
             return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    try {
-                        const fileName = (file && file.name) ? file.name : '';
-                        if (typeof XLSX !== 'undefined') {
-                            const data = new Uint8Array(e.target.result);
-                            // cellDates: false -> baca serial angka murni agar 100% bebas bias zona waktu & bug 1899 LMT SheetJS!
-                            const workbook = XLSX.read(data, { type: 'array', cellDates: false });
-                            const mergedByKode = new Map();
-                            const unkeyedRows = [];
-
-                            const hasAnyVendorSheet = workbook.SheetNames.some(sn => Boolean(detectOfficialVendorFromSheetName(sn)));
-
-                            // Loop seluruh sheet pada workbook (Mendukung file Excel multi-vendor / tab sheet per vendor)
-                            workbook.SheetNames.forEach(sheetName => {
-                                const worksheet = workbook.Sheets[sheetName];
-                                if (!worksheet) return;
-                                const sheetUpper = String(sheetName || '').trim().toUpperCase();
-                                // Jika workbook sudah punya tab per-vendor, lewati tab Rekap/Summary/Dashboard/Pivot agar tidak menimpa vendor & jam sampai
-                                if (hasAnyVendorSheet && !detectOfficialVendorFromSheetName(sheetName) &&
-                                    /^(SUMMARY|REKAP|REKAPITULASI|DASHBOARD|PIVOT|GRAFIK|CHART|MASTER|TEMPLATE|ALL|SEMUA|TOTAL|RESUME|REPORT)$/i.test(sheetUpper)) {
-                                    return;
-                                }
-
-                                const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: true });
-                                if (!jsonData || jsonData.length < 2) return;
-
-                                const sheetRows = mapExcelGridToTripObjects(jsonData, sheetName, fileName);
-                                if (sheetRows && sheetRows.length > 0) {
-                                    sheetRows.forEach(rowObj => {
-                                        const k = String(rowObj.kodeTugas || '').trim();
-                                        if (!k || k.startsWith('TASK-')) {
-                                            unkeyedRows.push(rowObj);
-                                            return;
-                                        }
-                                        const existing = mergedByKode.get(k);
-                                        if (!existing) {
-                                            mergedByKode.set(k, rowObj);
-                                        } else {
-                                            // Prioritaskan baris yang berasal dari tab sheet vendor resmi (ASIA PASIFIK, SERYU, dll)
-                                            if (rowObj._fromVendorSheet && !existing._fromVendorSheet) {
-                                                mergedByKode.set(k, {
-                                                    ...existing,
-                                                    ...rowObj,
-                                                    driver1: (rowObj.driver1 && rowObj.driver1 !== '-') ? rowObj.driver1 : existing.driver1,
-                                                    driverPhone: rowObj.driverPhone || existing.driverPhone,
-                                                    jamSampaiAktual: rowObj.jamSampaiAktual || existing.jamSampaiAktual,
-                                                    slots: Object.keys(rowObj.slots || {}).length > 0 ? rowObj.slots : existing.slots
-                                                });
-                                            } else if (!rowObj._fromVendorSheet && existing._fromVendorSheet) {
-                                                // Lengkapi data yang kosong saja (misal driver / slot 4H) tanpa menimpa vendor atau jam sampai dari tab vendor resmi
-                                                mergedByKode.set(k, {
-                                                    ...existing,
-                                                    driver1: (existing.driver1 && existing.driver1 !== '-') ? existing.driver1 : rowObj.driver1,
-                                                    driverPhone: existing.driverPhone || rowObj.driverPhone,
-                                                    jamSampaiAktual: existing.jamSampaiAktual || rowObj.jamSampaiAktual,
-                                                    slots: Object.keys(existing.slots || {}).length > 0 ? existing.slots : rowObj.slots
-                                                });
-                                            } else {
-                                                // Sama-sama dari vendor sheet atau sama-sama generik -> ambil yang lebih lengkap
-                                                mergedByKode.set(k, {
-                                                    ...existing,
-                                                    ...rowObj,
-                                                    jamSampaiAktual: rowObj.jamSampaiAktual || existing.jamSampaiAktual,
-                                                    driver1: (rowObj.driver1 && rowObj.driver1 !== '-') ? rowObj.driver1 : existing.driver1,
-                                                    driverPhone: rowObj.driverPhone || existing.driverPhone
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
+                if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+                    return reject(new Error('WORKER_UNSUPPORTED'));
+                }
+                const workerSrc = `
+                    self.onmessage = function(ev) {
+                        try {
+                            self.postMessage({ type: 'progress', message: 'Memuat mesin pembaca Excel...' });
+                            importScripts('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+                            self.postMessage({ type: 'progress', message: 'Mengekstrak workbook Excel...' });
+                            var data = new Uint8Array(ev.data.buffer);
+                            var wb = XLSX.read(data, {
+                                type: 'array',
+                                cellDates: false,
+                                cellFormula: false,
+                                cellHTML: false,
+                                cellStyles: false,
+                                cellNF: false,
+                                sheetStubs: false
                             });
-
-                            let allRows = Array.from(mergedByKode.values()).concat(unkeyedRows);
-
-                            if (allRows.length === 0 && workbook.SheetNames.length > 0) {
-                                // Fallback sheet pertama
-                                const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-                                const jsonData = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '', raw: true });
-                                allRows = mapExcelGridToTripObjects(jsonData, workbook.SheetNames[0], fileName);
+                            var sheets = [];
+                            var names = wb.SheetNames || [];
+                            for (var si = 0; si < names.length; si++) {
+                                var sn = names[si];
+                                self.postMessage({ type: 'progress', message: 'Membaca sheet ' + (si + 1) + '/' + names.length + ' (' + sn + ')...' });
+                                var ws = wb.Sheets[sn];
+                                if (!ws) continue;
+                                var maxR = -1, maxC = -1, minR = 9999999, minC = 9999999;
+                                var ks = Object.keys(ws);
+                                for (var ki = 0; ki < ks.length; ki++) {
+                                    var k = ks[ki];
+                                    if (k.charCodeAt(0) === 33) continue;
+                                    var cell = ws[k];
+                                    if (!cell || cell.v === undefined || cell.v === null || cell.v === '') continue;
+                                    var addr = XLSX.utils.decode_cell(k);
+                                    if (addr.r < minR) minR = addr.r;
+                                    if (addr.c < minC) minC = addr.c;
+                                    if (addr.r > maxR) maxR = addr.r;
+                                    if (addr.c > maxC) maxC = addr.c;
+                                }
+                                if (maxR < 1 || maxC < 0) continue;
+                                ws['!ref'] = XLSX.utils.encode_range({
+                                    s: { r: Math.min(minR, 0), c: Math.min(minC, 0) },
+                                    e: { r: Math.min(maxR, 50000), c: Math.min(maxC, 120) }
+                                });
+                                var grid = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
+                                if (grid && grid.length >= 2) {
+                                    sheets.push({ sheetName: sn, grid: grid });
+                                }
                             }
-
-                            resolve(allRows);
-                        } else {
-                            // Fallback CSV text
-                            const text = new TextDecoder('utf-8').decode(e.target.result);
-                            const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0).map(l => l.split(',').map(c => c.trim().replace(/^"|"$/g, '')));
-                            resolve(mapExcelGridToTripObjects(lines, 'CSV_Data', fileName));
+                            self.postMessage({ type: 'done', sheetNames: names, sheets: sheets });
+                        } catch (err) {
+                            self.postMessage({ type: 'error', message: (err && err.message) ? err.message : String(err) });
                         }
-                    } catch (err) {
-                        reject(err);
+                    };
+                `;
+                let worker = null;
+                let blobUrl = '';
+                try {
+                    blobUrl = URL.createObjectURL(new Blob([workerSrc], { type: 'application/javascript' }));
+                    worker = new Worker(blobUrl);
+                } catch (e) {
+                    if (blobUrl) try { URL.revokeObjectURL(blobUrl); } catch (_) { }
+                    return reject(e);
+                }
+                const cleanup = () => {
+                    try { worker.terminate(); } catch (_) { }
+                    if (blobUrl) try { URL.revokeObjectURL(blobUrl); } catch (_) { }
+                };
+                worker.onmessage = (ev) => {
+                    const d = ev.data || {};
+                    if (d.type === 'progress') {
+                        if (typeof onProgress === 'function') onProgress(d.message);
+                    } else if (d.type === 'done') {
+                        cleanup();
+                        resolve({ sheetNames: d.sheetNames || [], sheets: d.sheets || [] });
+                    } else if (d.type === 'error') {
+                        cleanup();
+                        reject(new Error(d.message || 'Worker parse gagal'));
                     }
                 };
+                worker.onerror = (err) => {
+                    cleanup();
+                    reject(new Error((err && err.message) || 'Worker gagal dimuat'));
+                };
+                // Clone buffer kecil agar fallback main-thread tetap punya salinan jika worker gagal offline
+                const copyBuf = arrayBuffer.slice(0);
+                worker.postMessage({ buffer: copyBuf }, [copyBuf]);
+            });
+        }
+
+        // Reader Universal: Non-Blocking Web Worker SheetJS + Multi-Sheet Support + Fallback Main-Thread Async & CSV
+        async function parseExcelOrCsv(file, onProgress) {
+            const arrayBuffer = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => resolve(e.target.result);
                 reader.onerror = reject;
                 reader.readAsArrayBuffer(file);
             });
+
+            const fileName = (file && file.name) ? file.name : '';
+            const isCsv = /\.csv$/i.test(fileName);
+
+            // Bangun peta lookup jamBerangkat existing 1 KALI (O(1) — bukan O(N^2) di dalam loop baris!)
+            const existingJamByKode = new Map();
+            if (typeof JNTFirebaseService !== 'undefined') {
+                (JNTFirebaseService.getLocalStore('incoming') || []).forEach(x => {
+                    const k = x && (x.kodeTugas || x.id);
+                    if (k && x.jamBerangkat) existingJamByKode.set(String(k).trim(), x.jamBerangkat);
+                });
+                (JNTFirebaseService.getLocalStore('sla_outbound') || []).forEach(x => {
+                    const k = x && (x.kodeTugas || x.id);
+                    if (k && x.jamBerangkat) existingJamByKode.set(String(k).trim(), x.jamBerangkat);
+                });
+            }
+
+            if (isCsv || typeof XLSX === 'undefined') {
+                if (typeof onProgress === 'function') onProgress('Memproses baris CSV...');
+                const text = new TextDecoder('utf-8').decode(arrayBuffer);
+                const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0).map(l => l.split(',').map(c => c.trim().replace(/^"|"$/g, '')));
+                return await mapExcelGridToTripObjects(lines, 'CSV_Data', fileName, existingJamByKode);
+            }
+
+            // 1. Coba decode workbook di Web Worker terlebih dahulu (0% freeze UI!)
+            let decodedSheets = null;
+            let allSheetNames = [];
+            try {
+                const wRes = await decodeXlsxSheetsInWorker(arrayBuffer, onProgress);
+                decodedSheets = wRes.sheets;
+                allSheetNames = wRes.sheetNames;
+            } catch (workerErr) {
+                console.debug('[EXCEL WORKER] Fallback ke async main-thread:', workerErr.message);
+                if (typeof onProgress === 'function') onProgress('Mengekstrak workbook Excel...');
+                await _yieldToMainThread();
+                const data = new Uint8Array(arrayBuffer);
+                const workbook = XLSX.read(data, {
+                    type: 'array',
+                    cellDates: false,
+                    cellFormula: false,
+                    cellHTML: false,
+                    cellStyles: false,
+                    cellNF: false,
+                    sheetStubs: false
+                });
+                allSheetNames = workbook.SheetNames || [];
+                decodedSheets = [];
+                for (let si = 0; si < allSheetNames.length; si++) {
+                    const sn = allSheetNames[si];
+                    if (typeof onProgress === 'function') onProgress(`Membaca sheet ${si + 1}/${allSheetNames.length} (${sn})...`);
+                    await _yieldToMainThread();
+                    const ws = workbook.Sheets[sn];
+                    if (!ws) continue;
+                    clampWorksheetRefToActualData(ws, XLSX);
+                    const grid = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
+                    if (grid && grid.length >= 2) {
+                        decodedSheets.push({ sheetName: sn, grid });
+                    }
+                }
+            }
+
+            const mergedByKode = new Map();
+            const unkeyedRows = [];
+            const hasAnyVendorSheet = allSheetNames.some(sn => Boolean(detectOfficialVendorFromSheetName(sn)));
+
+            for (let si = 0; si < decodedSheets.length; si++) {
+                const { sheetName, grid } = decodedSheets[si];
+                const sheetUpper = String(sheetName || '').trim().toUpperCase();
+                if (hasAnyVendorSheet && !detectOfficialVendorFromSheetName(sheetName) &&
+                    /^(SUMMARY|REKAP|REKAPITULASI|DASHBOARD|PIVOT|GRAFIK|CHART|MASTER|TEMPLATE|ALL|SEMUA|TOTAL|RESUME|REPORT)$/i.test(sheetUpper)) {
+                    continue;
+                }
+
+                if (typeof onProgress === 'function') {
+                    onProgress(`Memetakan data sheet ${si + 1}/${decodedSheets.length} (${sheetName})...`);
+                }
+                await _yieldToMainThread();
+
+                const sheetRows = await mapExcelGridToTripObjects(grid, sheetName, fileName, existingJamByKode);
+                if (sheetRows && sheetRows.length > 0) {
+                    sheetRows.forEach(rowObj => {
+                        const k = String(rowObj.kodeTugas || '').trim();
+                        if (!k || k.startsWith('TASK-')) {
+                            unkeyedRows.push(rowObj);
+                            return;
+                        }
+                        const existing = mergedByKode.get(k);
+                        if (!existing) {
+                            mergedByKode.set(k, rowObj);
+                        } else if (rowObj._fromVendorSheet && !existing._fromVendorSheet) {
+                            mergedByKode.set(k, {
+                                ...existing,
+                                ...rowObj,
+                                driver1: (rowObj.driver1 && rowObj.driver1 !== '-') ? rowObj.driver1 : existing.driver1,
+                                driverPhone: rowObj.driverPhone || existing.driverPhone,
+                                jamSampaiAktual: rowObj.jamSampaiAktual || existing.jamSampaiAktual,
+                                slots: Object.keys(rowObj.slots || {}).length > 0 ? rowObj.slots : existing.slots
+                            });
+                        } else if (!rowObj._fromVendorSheet && existing._fromVendorSheet) {
+                            mergedByKode.set(k, {
+                                ...existing,
+                                driver1: (existing.driver1 && existing.driver1 !== '-') ? existing.driver1 : rowObj.driver1,
+                                driverPhone: existing.driverPhone || rowObj.driverPhone,
+                                jamSampaiAktual: existing.jamSampaiAktual || rowObj.jamSampaiAktual,
+                                slots: Object.keys(existing.slots || {}).length > 0 ? existing.slots : rowObj.slots
+                            });
+                        } else {
+                            mergedByKode.set(k, {
+                                ...existing,
+                                ...rowObj,
+                                jamSampaiAktual: rowObj.jamSampaiAktual || existing.jamSampaiAktual,
+                                driver1: (rowObj.driver1 && rowObj.driver1 !== '-') ? rowObj.driver1 : existing.driver1,
+                                driverPhone: rowObj.driverPhone || existing.driverPhone
+                            });
+                        }
+                    });
+                }
+            }
+
+            let allRows = Array.from(mergedByKode.values()).concat(unkeyedRows);
+            if (allRows.length === 0 && decodedSheets.length > 0) {
+                allRows = await mapExcelGridToTripObjects(decodedSheets[0].grid, decodedSheets[0].sheetName, fileName, existingJamByKode);
+            }
+            return allRows;
         }
 
         // Normalisasi Nilai Target SLA (Mengatasi bug SheetJS Date 1899 dan durasi)
@@ -1568,8 +1729,8 @@
             return highestScore > 0 ? bestCol : -1;
         }
 
-        // Fuzzy Header & Column Mapper (Vendor Resmi, Driver & Kontak Parsing)
-        function mapExcelGridToTripObjects(grid, sheetName = '', fileName = '') {
+        // Fuzzy Header & Column Mapper (Non-Blocking Async + O(1) Existing Lookup)
+        async function mapExcelGridToTripObjects(grid, sheetName = '', fileName = '', existingJamByKode = null) {
             if (!grid || grid.length < 2) return [];
 
             // Deteksi ketat vendor dari nama Sheet (HANYA jika tab sheet benar-benar bernama vendor resmi seperti ASIA PASIFIK, SERYU, PT SOLUSI, dll)
@@ -1839,14 +2000,29 @@
             const results = [];
             const activeUser = sessionStorage.getItem('jnt_active_username') || 'Operator';
             const dataStartRowIdx = headerRowIdx + (hasSubHeaderRow ? 2 : 1);
+            let consecutiveEmptyRows = 0;
 
             for (let r = dataStartRowIdx; r < grid.length; r++) {
+                // Beri jeda ke browser tiap 350 baris agar jam header & UI tetap responsif 60fps (anti Not Responding!)
+                if ((r - dataStartRowIdx) > 0 && (r - dataStartRowIdx) % 350 === 0) {
+                    await _yieldToMainThread();
+                }
+
                 const row = grid[r];
-                if (!row || row.length === 0) continue;
+                if (!row || row.length === 0) {
+                    consecutiveEmptyRows++;
+                    if (consecutiveEmptyRows >= 80) break;
+                    continue;
+                }
 
                 const kode = colKode !== -1 ? String(row[colKode] || '').trim() : '';
                 const plat = colPlat !== -1 ? String(row[colPlat] || '').trim() : '';
-                if (!kode && !plat) continue; // Skip baris kosong
+                if (!kode && !plat) {
+                    consecutiveEmptyRows++;
+                    if (consecutiveEmptyRows >= 80) break;
+                    continue; // Skip baris kosong
+                }
+                consecutiveEmptyRows = 0;
 
                 // Lewati baris total / rekap / header berulang di dalam sheet
                 const kodeUpper = kode.toUpperCase();
@@ -1856,10 +2032,10 @@
 
                 const rawJam = colJamBerangkat !== -1 ? row[colJamBerangkat] : '';
                 let jamBerangkat = normalizeExcelDepartureTime(rawJam, { dateOrder: sheetDateOrder, isArrival: false });
-                if (!jamBerangkat && kode && typeof JNTFirebaseService !== 'undefined') {
-                    const existingInc = (JNTFirebaseService.getLocalStore('incoming') || []).find(x => (x.kodeTugas || x.id) === kode);
-                    const existingSla = (JNTFirebaseService.getLocalStore('sla_outbound') || []).find(x => (x.kodeTugas || x.id) === kode);
-                    jamBerangkat = (existingSla && existingSla.jamBerangkat) || (existingInc && existingInc.jamBerangkat) || '';
+                if (!jamBerangkat && kode) {
+                    if (existingJamByKode instanceof Map) {
+                        jamBerangkat = existingJamByKode.get(kode) || '';
+                    }
                 }
 
                 // Pisahkan Nama Rute (misal "BANDUNG") dan Trip/TLC (misal "BDO CDD") agar jenis armada CDD/FUSO tidak pernah hilang
@@ -2180,7 +2356,7 @@
                     btn.textContent = `⏳ Mengirim di Latar Belakang (${pct}%)...`;
                 }
                 if (progressText) {
-                    progressText.textContent = `Terkonfirmasi Firestore: ${excelJob.successCount} sukses${excelJob.errorCount > 0 ? ', ' + excelJob.errorCount + ' gagal' : ''} (${excelJob.processed}/${excelJob.total}) • Aman pindah menu, proses tetap berlanjut sampai 100%!`;
+                    progressText.textContent = `Terkonfirmasi Server: ${excelJob.successCount} sukses${excelJob.errorCount > 0 ? ', ' + excelJob.errorCount + ' gagal' : ''} (${excelJob.processed}/${excelJob.total}) • Aman pindah menu, proses tetap berlanjut sampai 100%!`;
                 }
             } else {
                 if (btn) {
@@ -2189,7 +2365,12 @@
                 }
                 if (progressText) {
                     if (excelJob.status === 'completed') {
-                        progressText.textContent = `✅ Selesai 100%: Seluruh ${excelJob.successCount} data perjalanan terkonfirmasi di Cloud Firestore.`;
+                        const hTotal = (excelJob.hostingDirectCount || 0) + (excelJob.hostingFallbackCount || 0);
+                        const fTotal = excelJob.firestoreCount || 0;
+                        const targetDesc = (hTotal > 0 && fTotal > 0)
+                            ? `(${fTotal} aktif di Cloud Firestore + ${hTotal} di Database Hosting cPanel)`
+                            : (hTotal > 0 ? `di Database Hosting cPanel (hemat kuota Firebase & tampil di seluruh menu)` : `di Cloud Firestore`);
+                        progressText.textContent = `✅ Selesai 100%: Seluruh ${excelJob.successCount} data perjalanan terkonfirmasi tersimpan ${targetDesc}.`;
                     } else if (excelJob.status === 'completed_with_errors') {
                         progressText.textContent = `⚠️ Selesai Sebagian: ${excelJob.successCount} berhasil, ${excelJob.errorCount} gagal. Gunakan tombol "Ulangi Gagal" di panel kanan bawah.`;
                     } else if (excelJob.status === 'cancelled') {

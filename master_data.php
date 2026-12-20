@@ -36,6 +36,8 @@ function jnt_default_master_store() {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    jnt_handle_file_etag($masterFile, 'master');
+    jnt_enable_gzip_output();
     $store = jnt_default_master_store();
     if (file_exists($masterFile)) {
         $raw = @file_get_contents($masterFile);

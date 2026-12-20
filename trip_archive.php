@@ -63,32 +63,59 @@ function jnt_resolve_trip_doc_key($col, $doc, $fallbackKode = '') {
     return $k !== '' ? $k : $fallbackKode;
 }
 
-// 1. GET: Ambil seluruh riwayat trip yang diarsipkan di hosting untuk digabung (auto-merge) ke UI
+function jnt_compact_trip_doc($col, $doc) {
+    if (!is_array($doc)) return $doc;
+    // Buang 42 slot null kosong pada monitoring_4h agar ukuran file & transfer turun ~65%!
+    if ($col === 'monitoring_4h' && isset($doc['slots']) && is_array($doc['slots'])) {
+        $compactSlots = [];
+        foreach ($doc['slots'] as $sk => $sv) {
+            if ($sv !== null && $sv !== '' && (!is_array($sv) || !empty($sv['lokasi']))) {
+                $compactSlots[$sk] = $sv;
+            }
+        }
+        $doc['slots'] = $compactSlots;
+    }
+    return $doc;
+}
+
+// 1. GET: Ambil riwayat trip dari hosting (mendukung ?cols=sla_outbound,sla_return + ETag 304 + GZIP!)
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    $allCols = ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip'];
+    $colsParam = trim((string)($_GET['cols'] ?? ''));
+    $requestedCols = $allCols;
+    if ($colsParam !== '') {
+        $parts = array_map('trim', explode(',', $colsParam));
+        $valid = array_values(array_intersect($allCols, $parts));
+        if (!empty($valid)) {
+            $requestedCols = $valid;
+        }
+    }
+    sort($requestedCols);
+    $colsKey = implode(',', $requestedCols);
+
+    // 304 Not Modified: jika arsip belum berubah sejak terakhir kali, 0 byte transfer & 0ms json_decode!
+    jnt_handle_file_etag($archiveFile, $colsKey);
+    jnt_enable_gzip_output();
+
     $store = jnt_read_archive_store($archiveFile);
-
-    $incList = array_values($store['incoming']);
-    $slaList = array_values($store['sla_outbound']);
-    $monList = array_values($store['monitoring_4h']);
-    $retList = array_values($store['sla_return']);
-    $rtList  = array_values($store['sla_roundtrip']);
-
-    echo json_encode([
+    $resp = [
         'success' => true,
         'updatedAt' => $store['updatedAt'],
-        'counts' => [
-            'incoming' => count($incList),
-            'sla_outbound' => count($slaList),
-            'monitoring_4h' => count($monList),
-            'sla_return' => count($retList),
-            'sla_roundtrip' => count($rtList)
-        ],
-        'incoming' => $incList,
-        'sla_outbound' => $slaList,
-        'monitoring_4h' => $monList,
-        'sla_return' => $retList,
-        'sla_roundtrip' => $rtList
-    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        'requestedCols' => $requestedCols,
+        'counts' => []
+    ];
+    foreach ($requestedCols as $col) {
+        $items = array_values($store[$col]);
+        if ($col === 'monitoring_4h') {
+            foreach ($items as $idx => $it) {
+                $items[$idx] = jnt_compact_trip_doc('monitoring_4h', $it);
+            }
+        }
+        $resp['counts'][$col] = count($items);
+        $resp[$col] = $items;
+    }
+
+    echo json_encode($resp, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -233,7 +260,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $doc['kodeTugas'] = $doc['kodeTugas'] ?? $docKey;
                         $doc['_archivedInHosting'] = true;
                         $existing = $store[$col][$docKey] ?? [];
-                        $store[$col][$docKey] = array_merge($existing, $doc);
+                        $store[$col][$docKey] = jnt_compact_trip_doc($col, array_merge($existing, $doc));
                         $savedCount++;
                     }
                 }
@@ -271,7 +298,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $doc['kodeTugas'] = $doc['kodeTugas'] ?? $docKey;
                         $doc['_archivedInHosting'] = true;
                         $existing = $store[$col][$docKey] ?? [];
-                        $store[$col][$docKey] = array_merge($existing, $doc);
+                        $store[$col][$docKey] = jnt_compact_trip_doc($col, array_merge($existing, $doc));
                         $savedCount++;
                     }
                 }

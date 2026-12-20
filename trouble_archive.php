@@ -20,6 +20,8 @@ jnt_ensure_htaccess_block($logsDir, true);
 $troubleFile = $logsDir . 'trouble_archive.json';
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    jnt_handle_file_etag($troubleFile, 'troubles');
+    jnt_enable_gzip_output();
     $troubles = [];
     if (file_exists($troubleFile)) {
         $raw = @file_get_contents($troubleFile);
