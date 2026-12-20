@@ -1415,53 +1415,83 @@ const JNTFirebaseService = {
     },
 
     // ----------------------------------------------------
-    // GLOBAL CASCADE DELETION ENGINE (v5) + TOMBSTONE ANTI-RESURRECTION
+    // GLOBAL CASCADE DELETION ENGINE (v6) — SHORT-TTL SESSION TOMBSTONE (3 MENIT)
+    // Tidak lagi menyimpan tombstone permanen di localStorage (yang sebelumnya menyembunyikan data
+    // jika kode tugas yang pernah dihapus di-upload ulang dari browser/perangkat lain!)
     // ----------------------------------------------------
-    _deletedTripIds: null,
+    _deletedTripIdsMap: null,
+    _TOMBSTONE_TTL_MS: 180000, // 3 menit — cukup mencegah race-condition in-flight saat bulk delete
 
     _getDeletedTripIdsSet() {
-        if (!this._deletedTripIds) {
-            this._deletedTripIds = new Set();
+        const now = Date.now();
+        if (!this._deletedTripIdsMap) {
+            this._deletedTripIdsMap = new Map();
             try {
+                // Bersihkan legacy permanent tombstone di localStorage agar data resmi dari DB/Hosting tidak tersembunyi!
                 if (typeof localStorage !== 'undefined') {
-                    const raw = localStorage.getItem('jnt_deleted_trip_ids');
+                    localStorage.removeItem('jnt_deleted_trip_ids');
+                }
+                if (typeof sessionStorage !== 'undefined') {
+                    const raw = sessionStorage.getItem('jnt_deleted_trip_ids_ttl');
                     if (raw) {
-                        const arr = JSON.parse(raw);
-                        if (Array.isArray(arr)) {
-                            arr.forEach(id => { if (id) this._deletedTripIds.add(String(id).trim()); });
+                        const parsed = JSON.parse(raw);
+                        if (parsed && typeof parsed === 'object') {
+                            for (const [id, exp] of Object.entries(parsed)) {
+                                if (id && Number(exp) > now) {
+                                    this._deletedTripIdsMap.set(String(id).trim(), Number(exp));
+                                }
+                            }
                         }
                     }
                 }
             } catch (_) { }
         }
-        return this._deletedTripIds;
+        const active = new Set();
+        let pruned = false;
+        this._deletedTripIdsMap.forEach((exp, id) => {
+            if (exp > now) active.add(id);
+            else {
+                this._deletedTripIdsMap.delete(id);
+                pruned = true;
+            }
+        });
+        if (pruned) {
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    sessionStorage.setItem('jnt_deleted_trip_ids_ttl', JSON.stringify(Object.fromEntries(this._deletedTripIdsMap)));
+                }
+            } catch (_) { }
+        }
+        return active;
     },
 
     _markTripAsDeleted(kodeTugas, kodeBalikan = '') {
         if (!kodeTugas) return;
-        const set = this._getDeletedTripIdsSet();
+        this._getDeletedTripIdsSet();
+        const exp = Date.now() + this._TOMBSTONE_TTL_MS;
         const k = String(kodeTugas).trim();
-        set.add(k);
-        set.add(`${k}-RET`);
-        if (kodeBalikan) set.add(String(kodeBalikan).trim());
+        this._deletedTripIdsMap.set(k, exp);
+        this._deletedTripIdsMap.set(`${k}-RET`, exp);
+        if (kodeBalikan) this._deletedTripIdsMap.set(String(kodeBalikan).trim(), exp);
         try {
-            if (typeof localStorage !== 'undefined') {
-                const arr = Array.from(set).slice(-15000);
-                localStorage.setItem('jnt_deleted_trip_ids', JSON.stringify(arr));
+            if (typeof sessionStorage !== 'undefined') {
+                const entries = Array.from(this._deletedTripIdsMap.entries()).slice(-5000);
+                this._deletedTripIdsMap = new Map(entries);
+                sessionStorage.setItem('jnt_deleted_trip_ids_ttl', JSON.stringify(Object.fromEntries(this._deletedTripIdsMap)));
             }
         } catch (_) { }
     },
 
     _unmarkTripAsDeleted(kodeTugas) {
         if (!kodeTugas) return;
-        const set = this._getDeletedTripIdsSet();
+        this._getDeletedTripIdsSet();
         const k = String(kodeTugas).trim();
-        if (set.has(k) || set.has(`${k}-RET`)) {
-            set.delete(k);
-            set.delete(`${k}-RET`);
+        if (this._deletedTripIdsMap.has(k) || this._deletedTripIdsMap.has(`${k}-RET`)) {
+            this._deletedTripIdsMap.delete(k);
+            this._deletedTripIdsMap.delete(`${k}-RET`);
             try {
-                if (typeof localStorage !== 'undefined') {
-                    localStorage.setItem('jnt_deleted_trip_ids', JSON.stringify(Array.from(set)));
+                if (typeof sessionStorage !== 'undefined') {
+                    sessionStorage.setItem('jnt_deleted_trip_ids_ttl', JSON.stringify(Object.fromEntries(this._deletedTripIdsMap)));
                 }
             } catch (_) { }
         }
@@ -1544,14 +1574,14 @@ const JNTFirebaseService = {
                 if (typeof sessionStorage !== 'undefined') {
                     const filteredSess = filterParsedList(sessionStorage.getItem('jnt_cache_' + col));
                     if (filteredSess) sessionStorage.setItem('jnt_cache_' + col, JSON.stringify(filteredSess));
+                    const filteredHostSess = filterParsedList(sessionStorage.getItem('jnt_host_arch_' + col));
+                    if (filteredHostSess) sessionStorage.setItem('jnt_host_arch_' + col, JSON.stringify(filteredHostSess));
                 }
             } catch (_) { }
             try {
                 if (typeof localStorage !== 'undefined') {
-                    const filteredLocal = filterParsedList(localStorage.getItem('jnt_cache_' + col));
-                    if (filteredLocal) localStorage.setItem('jnt_cache_' + col, JSON.stringify(filteredLocal));
-                    const filteredArch = filterParsedList(localStorage.getItem('jnt_host_arch_' + col));
-                    if (filteredArch) localStorage.setItem('jnt_host_arch_' + col, JSON.stringify(filteredArch));
+                    localStorage.removeItem('jnt_cache_' + col);
+                    localStorage.removeItem('jnt_host_arch_' + col);
                 }
             } catch (_) { }
         });
@@ -2088,22 +2118,30 @@ const JNTFirebaseService = {
     },
 
     _hydrateHostingArchiveFromLocalCache() {
-        if (this._didHydrateHostingLocal || typeof localStorage === 'undefined') return;
+        if (this._didHydrateHostingLocal) return;
         this._didHydrateHostingLocal = true;
         const cols = ['incoming', 'sla_outbound', 'monitoring_4h', 'sla_return', 'sla_roundtrip', 'shifts', 'troubles', 'master_trips', 'master_vendors', 'master_fleets', 'master_drivers', 'master_reasons'];
         cols.forEach(col => {
+            // Bersihkan arsip lama yang dulu tersimpan permanen di localStorage agar data selalu fresh dari DB/Hosting
             try {
-                const raw = localStorage.getItem('jnt_host_arch_' + col);
-                if (raw) {
-                    const arr = JSON.parse(raw);
-                    if (Array.isArray(arr)) {
-                        const map = this._hostingArchiveStore[col] || new Map();
-                        arr.forEach(doc => {
-                            if (!doc) return;
-                            const k = doc.kodeTugas || doc.shiftId || doc.incidentId || doc.code || doc.id;
-                            if (k) map.set(k, doc);
-                        });
-                        this._hostingArchiveStore[col] = map;
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.removeItem('jnt_host_arch_' + col);
+                }
+            } catch (_) { }
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    const raw = sessionStorage.getItem('jnt_host_arch_' + col);
+                    if (raw) {
+                        const arr = JSON.parse(raw);
+                        if (Array.isArray(arr)) {
+                            const map = this._hostingArchiveStore[col] || new Map();
+                            arr.forEach(doc => {
+                                if (!doc) return;
+                                const k = doc.kodeTugas || doc.shiftId || doc.incidentId || doc.code || doc.id;
+                                if (k) map.set(k, doc);
+                            });
+                            this._hostingArchiveStore[col] = map;
+                        }
                     }
                 }
             } catch (_) { }
@@ -2111,7 +2149,7 @@ const JNTFirebaseService = {
     },
 
     _persistHostingArchiveToLocalCache(col) {
-        if (typeof localStorage === 'undefined' || !this._hostingArchiveStore[col]) return;
+        if (typeof sessionStorage === 'undefined' || !this._hostingArchiveStore[col]) return;
         this._hostArchTimers = this._hostArchTimers || {};
         if (this._hostArchTimers[col]) clearTimeout(this._hostArchTimers[col]);
         this._hostArchTimers[col] = setTimeout(() => {
@@ -2140,11 +2178,14 @@ const JNTFirebaseService = {
                         }
                         compact[i] = shallow;
                     }
-                    localStorage.setItem('jnt_host_arch_' + col, JSON.stringify(compact));
+                    sessionStorage.setItem('jnt_host_arch_' + col, JSON.stringify(compact));
                 } catch (_) {
-                    // Jika melebihi kuota 5MB localStorage, bersihkan key ETag terkait agar fetch berikutnya tidak 304 kosong
+                    // Jika melebihi kuota sessionStorage, bersihkan ETag terkait agar fetch berikutnya tidak 304 kosong
                     try {
-                        if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('jnt_etag_trip_archive');
+                        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+                            const k = sessionStorage.key(i);
+                            if (k && k.startsWith('jnt_etag_trip_archive')) sessionStorage.removeItem(k);
+                        }
                     } catch (__) { }
                 }
             };
@@ -2156,30 +2197,42 @@ const JNTFirebaseService = {
         }, 500);
     },
 
-    _DELETED_MISC_KEY: 'jnt_deleted_misc_ids_v1',
+    _DELETED_MISC_KEY: 'jnt_deleted_misc_ids_ttl_v2',
 
     _getDeletedMiscIdsSet(colName) {
         try {
-            if (typeof localStorage === 'undefined') return new Set();
-            const raw = localStorage.getItem(this._DELETED_MISC_KEY);
+            if (typeof localStorage !== 'undefined') {
+                localStorage.removeItem('jnt_deleted_misc_ids_v1');
+            }
+            if (typeof sessionStorage === 'undefined') return new Set();
+            const raw = sessionStorage.getItem(this._DELETED_MISC_KEY);
             if (!raw) return new Set();
             const parsed = JSON.parse(raw);
-            const arr = parsed && Array.isArray(parsed[colName]) ? parsed[colName] : [];
-            return new Set(arr.map(x => String(x || '').trim()).filter(Boolean));
+            const colMap = (parsed && parsed[colName] && typeof parsed[colName] === 'object') ? parsed[colName] : {};
+            const now = Date.now();
+            const active = new Set();
+            for (const [id, exp] of Object.entries(colMap)) {
+                if (id && Number(exp) > now) active.add(String(id).trim());
+            }
+            return active;
         } catch (_) {
             return new Set();
         }
     },
 
     _markMiscDocDeleted(colName, docId) {
-        if (!colName || !docId || typeof localStorage === 'undefined') return;
+        if (!colName || !docId || typeof sessionStorage === 'undefined') return;
         try {
-            const raw = localStorage.getItem(this._DELETED_MISC_KEY);
+            const raw = sessionStorage.getItem(this._DELETED_MISC_KEY);
             const parsed = (raw ? JSON.parse(raw) : {}) || {};
-            const set = new Set(Array.isArray(parsed[colName]) ? parsed[colName] : []);
-            set.add(String(docId).trim());
-            parsed[colName] = Array.from(set).slice(-500);
-            localStorage.setItem(this._DELETED_MISC_KEY, JSON.stringify(parsed));
+            const colMap = (parsed[colName] && typeof parsed[colName] === 'object') ? parsed[colName] : {};
+            const now = Date.now();
+            for (const [id, exp] of Object.entries(colMap)) {
+                if (Number(exp) <= now) delete colMap[id];
+            }
+            colMap[String(docId).trim()] = now + this._TOMBSTONE_TTL_MS;
+            parsed[colName] = colMap;
+            sessionStorage.setItem(this._DELETED_MISC_KEY, JSON.stringify(parsed));
         } catch (_) { }
     },
 
